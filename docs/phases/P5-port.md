@@ -122,10 +122,18 @@ frame and gives the Z80 its V-int; the user played it on Linux for D8).
 | P5 | Native state | `build --native`: 0 `emu_ram` symbols in the game objects, and on every corpus run of P1 the exporter takes 0 bytes from emulated RAM (`copied_bytes` 0): all state is in native storage under R1's layout |
 | P6 | No 68000 left | `build --native`: the native executable's link map defines no 68000 CPU state or core, interpreter, recomp runtime (dispatch, entry hooks, slot machinery), generated code or emulated work RAM (`link.forbidden` empty). The platform's video model, the Z80 with the YM2612/PSG and the ROM image may stay |
 | P7 | Renderer | `trace --mode native --fb` and `trace --mode stepped-gen --fb` of the TAS give the same `fb_fnv1a64` (the runner's frame hash) at every sync point (the frame drawn at the sync point after the V-int, as `fsync_render` does: the platform renderer against the engine's VDP renderer) |
-| P8 | Release (Windows) | `xmen2check.py package --json` builds a Windows package that runs on the user's ROM (SHA-1 checked at start) and contains no ROM-derived data (no 256-byte window of any packaged file, other than runs of one byte value, occurs in the ROM); and `docs/USER_VERIFIED.md` has `port-verified: YYYY-MM-DD`, written only on the user's word after they played it |
+| P8 | Release (Windows) | `xmen2check.py package --json` builds a Windows package that runs on the user's ROM (SHA-1 checked at start) and contains no ROM-derived data (no 256-byte window of any packaged file, other than runs of one byte value, occurs in the ROM; a run may hold up to 8 other bytes: "ROM-free" in Definitions); and `docs/USER_VERIFIED.md` has `port-verified: YYYY-MM-DD`, written only on the user's word after they played it |
 | P9 | Linux (R7) | `xmen2check.py package --platform linux --json` builds the Linux package in WSL with the same ROM-free check, and its native runner's TAS trace there has the same sync rows as the stepped-gen reference (P1's comparison, on Linux) |
 
 ### Definitions (changing any of them needs the user's approval, recorded here)
+
+- **ROM-free** (P8, P9; **amended 2026-11-24 with the user's approval**, "Amend P8"): a 256-byte
+  window that is one byte value but for at most 8 bytes counts as a run of one byte value
+  (xmen2-pc `tools/romscan.py`, `RUN_SLACK`). The shader option's `librashader.dll` (upstream,
+  unmodified) holds a single `$08` byte followed by 356 zeros, which the ROM also has; the window
+  starting at the `$08` broke the literal rule while carrying one byte of information. Every other
+  window is checked as before; `romscan.py --selftest` is the negative control (a planted mixed ROM
+  window is still found; the edge is 8 vs 9 other bytes).
 
 - **Modes.** Each `game/c` file and `game/include` header compiles in three modes, switched in
   `xmen2_mem.h`: MPW (`applec`: byte matching), emulated PC (C++17 over the emulated 68000
