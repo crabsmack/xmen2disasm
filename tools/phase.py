@@ -151,6 +151,15 @@ def contract(*args: str, timeout: int = 7200) -> tuple[dict | None, str]:
 _FAILS = itertools.count(1)
 
 
+def build_contract(*args: str, timeout: int = 7200) -> tuple[dict | None, str]:
+    """`xmen2check.py build ...`; on success, its runners are registered by their build's inputs
+    (register_runners, tools/build_ids.py) before any check keys a result by them."""
+    data, err = contract(*args, timeout=timeout)
+    if data is not None and data.get("ok") is True:
+        register_runners()
+    return data, err
+
+
 def gh_json(path: str, jq: str) -> str:
     r = subprocess.run(["gh", "api", path, "--jq", jq], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -259,12 +268,35 @@ def run_frames(run: str) -> int:
     return sum(int(m.group(1), 0) for m in re.finditer(r"^WAIT\s+(\S+)", p.read_text(), re.M))
 
 
+_IN_JOB = threading.local()
+
+
+def slotted(fn):
+    """fn holding one of the machine's slots while it runs (tools/slots.py: one pool for every
+    project's suites on this machine, 2026-12-01). A pmap inside a pmap job runs its jobs without
+    slots: the outer job holds one, and inner jobs waiting on slots the outer ones hold would
+    deadlock."""
+    nested = getattr(_IN_JOB, "on", False)
+
+    def run(item):
+        import slots
+        _IN_JOB.on = True
+        try:
+            if nested:
+                return fn(item)
+            with slots.slot(log=lambda m: print(m, flush=True)):
+                return fn(item)
+        finally:
+            _IN_JOB.on = False
+    return run
+
+
 def pmap(fn, items: list, jobs: int | None = None, cost_of=None) -> list:
     """fn over items on JOBS threads (or `jobs`; each runs a subprocess); results in the items' order.
     Corpus runs (names) start longest first, so the last to finish are short ones; cost_of(item)
-    orders other items the same way."""
+    orders other items the same way. Each job holds a machine slot (slotted)."""
     cost = {i: cost_of(i) if cost_of else run_frames(i) if isinstance(i, str) else 0 for i in items}
-    gated = mem_gated(fn)
+    gated = mem_gated(slotted(fn))
     with ThreadPoolExecutor(max_workers=max(1, min(JOBS, jobs or JOBS))) as ex:
         futs = {i: ex.submit(gated, i) for i in sorted(items, key=lambda i: -cost[i])}
         return [futs[i].result() for i in items]
@@ -287,8 +319,11 @@ class Traces:
     shadow tests' synthetic cases), for traces that don't build hand C."""
 
     def __init__(self, fresh: bool):
-        self.cache_path = ROOT / "build" / "phase_cache.json"
+        # the main checkout's: every worktree of this repo reads and adds to one cache (2026-12-01:
+        # a checkout-local cache started every worktree cold); save() merges under a lock
+        self.cache_path = main_checkout() / "build" / "phase_cache.json"
         self.cache = {} if fresh or not self.cache_path.exists() else json.loads(self.cache_path.read_text(encoding="utf-8"))
+        self._seen = dict(self.cache)   # what the file held: save() writes only entries set since
         root = recomp_root()
         head, engine = git(root, "rev-parse", "HEAD"), git(root / "segagenesisrecomp", "rev-parse", "HEAD")
         porcelain = git(root, "status", "--porcelain").splitlines()
@@ -381,9 +416,33 @@ class Traces:
                                           if "error" in res else (res, ""))
 
     def save(self) -> None:
+        """Merge this run's new entries into the shared file under a lock (another checkout's run
+        may have added its own meanwhile), written atomically."""
         with self.lock:
+            fresh = {k: v for k, v in self.cache.items() if self._seen.get(k) is not v}
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(json.dumps(self.cache, indent=1), encoding="utf-8")
+            with open(self.cache_path.with_suffix(".lock"), "a+") as lk:
+                lk.seek(0)
+                if sys.platform == "win32":
+                    import msvcrt
+                    while True:
+                        try:
+                            msvcrt.locking(lk.fileno(), msvcrt.LK_LOCK, 1)
+                            break
+                        except OSError:
+                            continue
+                else:
+                    import fcntl
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                try:
+                    disk = json.loads(self.cache_path.read_text(encoding="utf-8")) if self.cache_path.exists() else {}
+                except ValueError:
+                    disk = {}
+                disk.update(fresh)
+                tmp = self.cache_path.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(disk, indent=1), encoding="utf-8")
+                os.replace(tmp, self.cache_path)
+            self._seen.update(fresh)
 
     def run(self, run: str, mode: str, frames: int | None = None, extra: tuple[str, ...] = (),
             use_cache: bool = True, ref_sync: Path | None = None, timed_key: bool = False,
@@ -565,7 +624,7 @@ def phase2(crit, fresh: bool) -> None:
         ok = gen.get("unsupported") == 0 and gen.get("validator_errors") == 0 and not missing
         crit("K3", ok, f"unsupported {gen.get('unsupported')}, validator errors {gen.get('validator_errors')}, "
                        f"functions missing {len(missing)}" + (f" (first {missing[0]})" if missing else ""))
-    b, err = contract("build")
+    b, err = build_contract("build")
     if b is None:
         crit("K4", False, err)
     else:
@@ -912,7 +971,7 @@ def phase4(crit, fresh: bool, draft: bool = False) -> None:
     crit("D2", not bad, f"{len(runs) - len(bad)}/{len(runs)} corpus runs equal at every sync point"
                         + (f"; first: {bad[0]}" if bad else ""))
     # D6 (reported in its place below) is computed here: decision 12 makes D4 depend on it
-    b6, err6 = contract("build", "--handc")
+    b6, err6 = build_contract("build", "--handc")
     gen6 = (b6 or {}).get("generated_game_functions")
     built6 = b6 is not None and b6.get("ok") is True and gen6 == 0
     bad6 = sync_traces(tr, "handc", refs) if built6 else []
@@ -1017,11 +1076,23 @@ def runner_exe(name: str) -> Path:
     return b / "Release" / f"{name}.exe" if sys.platform == "win32" else b / name
 
 
+def register_runners() -> dict[str, str]:
+    """After a good `xmen2check.py build`: each runner keyed by its build's inputs (tools/build_ids.py),
+    so the same sources built in another clone or directory reuse every cached result."""
+    import build_ids
+    b = Path(os.environ.get("XMEN2_BUILD") or recomp_root() / "build")
+    exes = sorted((b / "Release").glob("*.exe")) if sys.platform == "win32" else \
+        [p for p in b.glob("XMen2*") if p.is_file() and os.access(p, os.X_OK)]
+    return build_ids.register(recomp_root(), b, exes)
+
+
 def content_rev(name: str, *reads: Path) -> str | None:
-    """Phase 5's cache revision for a trace or verify: the hash of the runner executable that
-    produced it and of the files it reads (the builds are deterministic), so a commit that changes
-    no code reruns nothing (LESSONS.md item 4). None (no caching) when the runner is missing."""
-    h = file_sha(runner_exe(name))
+    """Phase 5's cache revision for a trace or verify: the runner executable that produced it, keyed
+    by its build's inputs (tools/build_ids.py: the bytes differ by build directory), and the files
+    it reads, so a commit that changes no code reruns nothing (LESSONS.md item 4). None (no
+    caching) when the runner is missing."""
+    import build_ids
+    h = build_ids.canonical(runner_exe(name))
     if h is None:
         return None
     parts = [f"{name}:{h}"]
@@ -1179,7 +1250,7 @@ def phase5(crit, fresh: bool, draft: bool = False) -> None:
 
     # the object scan: P3, P4, P6 and half of P5, in minutes
     say("build --native (all runners, then the object scan)")
-    b, err = contract("build", "--native", timeout=4 * 3600)
+    b, err = build_contract("build", "--native", timeout=4 * 3600)
     if b is None or b.get("ok") is not True:
         why = err or f"build not ok (log {b.get('log')})"
         for cid in P5_IDS[1:8]:
@@ -1702,10 +1773,12 @@ def phase6(crit, fresh: bool) -> None:
         def loads(t: dict) -> tuple[str, ...]:
             return ("--load-states", str(Path(t["csv"]).parent / "states")) if keep and t.get("ok") else ()
         t0 = time.monotonic()
-        fb, off_p, on, ctl = pmap(lambda k: (native("tas", "--fb") if k == 0 else producer("--present-log") if k == 1
-                                             else producer("--options", "high_fps=144", "--present-log") if k == 2
-                                             else native("tas", "--options", "high_fps=144", "--present-log", "--frames",
-                                                         str(E4_CTL_FRAMES), "--sat-selftest")), [0, 1, 2, 3])
+        import load
+        with load.Meter() as e4_meter:   # the render p99 is a timing: measured with the machine's load
+            fb, off_p, on, ctl = pmap(lambda k: (native("tas", "--fb") if k == 0 else producer("--present-log") if k == 1
+                                                 else producer("--options", "high_fps=144", "--present-log") if k == 2
+                                                 else native("tas", "--options", "high_fps=144", "--present-log", "--frames",
+                                                             str(E4_CTL_FRAMES), "--sat-selftest")), [0, 1, 2, 3])
         say(f"E4: the TAS traces (--fb, the present log off and at 144 Hz{', with states' if keep else ''}) "
             f"{time.monotonic() - t0:.0f} s")
         load_off, load_on = loads(off_p), loads(on)
@@ -1725,12 +1798,16 @@ def phase6(crit, fresh: bool) -> None:
             share = pr.get("sprites_matched", 0) / pr["sprites"] if pr.get("sprites") else 0.0
             p99 = pr.get("render_us_p99")
             odd = uneven(p_on, 144)
+            # the user (2026-12-01): a timing over its bound while other work used the machine is
+            # reported, not failed (tools/load.py)
+            p99_loaded = p99 is not None and p99 >= E4_RENDER_P99_US and load.under_load({"load": e4_meter.result})
             ok4 &= (wrong_fb is None and late is None and odd is None and share >= E4_MATCHED and p99 is not None
-                    and p99 < E4_RENDER_P99_US)
+                    and (p99 < E4_RENDER_P99_US or bool(p99_loaded)))
             notes.append(("TAS whole frames equal P7's" if wrong_fb is None else f"TAS whole frame of sync {wrong_fb} differs from --fb")
                          + ("; on time" if late is None else f"; whole frame of sync {late} not at the 60 Hz time")
                          + ("; frames even" if odd is None else f"; TAS at 144 Hz, frames not even ({odd})")
-                         + f"; {share:.1%} of sprites interpolated (need {E4_MATCHED:.0%}); render p99 {p99} us (< {E4_RENDER_P99_US})")
+                         + f"; {share:.1%} of sprites interpolated (need {E4_MATCHED:.0%}); render p99 {p99} us (< {E4_RENDER_P99_US})"
+                         + (f"{load.note({'load': e4_meter.result})}, not counted: rerun alone" if p99_loaded else ""))
             # what the share above can't see (it counts planned moves): the renderer's sprite table at
             # every render, the frames in between against the presentation reference, and the negative
             # control, the bug of 2026-10-24 (--sat-selftest), which both must catch
@@ -1993,7 +2070,7 @@ def phase7(crit, fresh: bool) -> None:
     # build first: M2-M5 run the snapshot's runners before M1's phase 5 builds them (2026-10-22: they
     # measured the previous build's runner, which had no `players` option)
     say("build --native (the runners M2-M5 trace)")
-    b, err = contract("build", "--native", timeout=4 * 3600)
+    b, err = build_contract("build", "--native", timeout=4 * 3600)
     if b is None or b.get("ok") is not True:
         why = err or f"build not ok (log {b.get('log')})"
         for cid in P7_IDS[1:]:
@@ -2233,7 +2310,9 @@ def phase7(crit, fresh: bool) -> None:
         plan3.append(("om-f10", ("om-f10", 2, om_in, "bad"),
                       {"host_opts": "widescreen=16:9", "extra": ("--seat-f10", M3_F10)}))
         plan3.append(("om-linux", ("om-linux", 2, om_in, "mid"), {"extra": ("--linux-seats", "1"), "cache": False}))
-        out3 = run_plan(plan3)
+        import load
+        with load.Meter(per_slot=2.0) as m3_meter:   # late frames are a timing: measured with the load
+            out3 = run_plan(plan3)
         bad3, good3 = sessions_result(out3)
         notes3 = [f"{good3}/{len(plan3)} sessions with 0 desyncs and the offline rows"]
         if missing3:
@@ -2265,11 +2344,17 @@ def phase7(crit, fresh: bool) -> None:
                 if str(eff.get("widescreen")) != ws:
                     seal_bad.append(f"{name} seat {seat} widescreen={eff.get('widescreen')} (want {ws})")
         notes3.append(f"rollbacks under latency {rolled}" + (f"; late frames over {M3_LATE:.0%}: {late[0]}" if late else ""))
+        # the user (2026-12-01): late frames measured while other work used the machine are reported,
+        # not failed (v1.4.0's M3: 51/3,559 late under another project's load, <= 11 alone)
+        late_loaded = bool(late) and load.under_load({"load": m3_meter.result})
+        if late_loaded:
+            notes3.append(f"late frames{load.note({'load': m3_meter.result})}, not counted: rerun alone")
         if seal_bad:
             notes3.append(f"options not sealed: {', '.join(seal_bad[:3])}")
         if bad3:
             notes3.append(f"first: {bad3[0]}")
-        put("M3", not bad3 and not missing3 and rolled > 0 and not late and not seal_bad, "; ".join(notes3))
+        put("M3", not bad3 and not missing3 and rolled > 0 and (not late or bool(late_loaded)) and not seal_bad,
+            "; ".join(notes3))
 
     # M4: four players on one machine
     say("M4: the stage inputs with players 4 and 3; music; players 2 = the original")
@@ -2453,9 +2538,38 @@ def status() -> int:
         m = re.search(r"\*\*(\d+)/(\d+) pass\.\*\*", p.read_text(encoding="utf-8")) if p.exists() else None
         when = re.search(r"\((\d{4}-\d{2}-\d{2})\)", p.read_text(encoding="utf-8")) if p.exists() else None
         s = f"{m.group(1)}/{m.group(2)} pass" if m else "not measured yet"
-        lines.append(f"phase {n} ({PHASE_NAMES[n]}): {s}" + (f" as of {when.group(1)}" if when else ""))
+        lines.append(f"phase {n} ({PHASE_NAMES[n]}): {s}" + (f" as of {when.group(1)}" if when else "")
+                     + freshness(n))
     print("\n".join(lines))
     return 0
+
+
+def freshness(n: int) -> str:
+    """'; at abc1234 + game def5678, still applies' from the ledger's last run of phase n, or ''."""
+    try:
+        import ledger
+        e = next((x for x in ledger.latest() if x.get("kind") == "phase" and x.get("name") == f"P{n}"), None)
+        if not e:
+            return ""
+        ok, why = ledger.applies(e, game=recomp_root())
+    except Exception:   # noqa: BLE001
+        return ""
+    at = f"; ledger: {e.get('summary')} at {(e.get('rev') or '?')[:7]}" + (
+        f" + game {(e.get('game_rev') or '?')[:7]}" if e.get("game_rev") else "")
+    return at + (", still applies" if ok else f", stale ({why})" if ok is False else f" ({why})")
+
+
+def not_ready(phase: int) -> str | None:
+    """Why this checkout can't measure `phase` (None: it can): the game repo or its engine missing."""
+    if phase in (1, 3):
+        return None
+    root = recomp_root()
+    if not (root / "tools" / "xmen2check.py").is_file():
+        return f"no game repo at {root.name} (tools/xmen2check.py; $XMEN2_RECOMP)"
+    eng = root / "segagenesisrecomp"
+    if not (eng / "runner").is_dir():
+        return f"{root.name}'s engine submodule is not checked out (git submodule update --init --recursive)"
+    return None
 
 
 def phase_lock():
@@ -2514,6 +2628,11 @@ def main() -> int:
         res.append((cid, bool(ok), detail))
 
     _lock = phase_lock()   # noqa: F841  (held until the process ends)
+    if (why := not_ready(phase)):
+        # a missing game repo or engine is setup, not the work's failure: nothing is measured or
+        # recorded (2026-12-01: a check that measured an unready tree recorded failures it didn't have)
+        print(f"not ready to measure: {why}; nothing recorded")
+        return 2
     b = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), "--quiet"], cwd=ROOT,
                        capture_output=True, text=True)
     if b.returncode != 0:
@@ -2543,9 +2662,26 @@ def main() -> int:
             print(f"{'PASS' if ok else 'FAIL'}  {c:3} {d}")
         print(f"\n{passed}/{len(res)} criteria pass" + (" -- PHASE COMPLETE" if passed == len(res) else ""))
     draft = " --draft" if args.draft and phase in (4, 5) else ""
+    # the ledger (tools/ledger.py): what was measured at which commits of both repos, so a new
+    # session or a release can tell whether this result still applies
+    import ledger
+    game = recomp_root() if phase != 3 else None
+    failing = [c for c, ok, _d in res if not ok]
+    ledger.note("phase", f"P{phase}", bool(res) and passed == len(res) and not draft,
+                f"{passed}/{len(res)} pass" + (f", failing {' '.join(failing)}" if failing else ""), game=game,
+                passed=passed, total=len(res), failing=failing, draft=bool(draft))
+    st = ledger.state(game)
+    dirty = (st.get("dirty") or []) + (st.get("game_dirty") or [])
+    at = (f"Measured at `{(st.get('rev') or '?')[:10]}`"
+          + (f" with the game repo at `{(st.get('game_rev') or '?')[:10]}` (engine `{(st.get('engine_rev') or '?')[:10]}`)"
+             if game else "")
+          + (f", with uncommitted changes ({', '.join(dirty[:4])}{' ...' if len(dirty) > 4 else ''})." if dirty
+             else " (clean trees).")
+          + " `uv run tools/ledger.py` says whether it still applies to later commits.")
     md = [f"# Phase {phase} ({PHASE_NAMES[phase]}) progress ({date.today().isoformat()})", "",
           f"Generated by `uv run tools/phase.py {phase}{draft}`; criteria in [{DOCS[phase]}](../phases/{DOCS[phase]})."
           + (" Measured past an unapproved kickoff." if draft else ""), "",
+          at, "",
           "| | ID | Status |", "|---|---|---|"]
     md += [f"| {'✅' if ok else '❌'} | {c} | {' '.join(public(d).split()).replace('|', '/')} |" for c, ok, d in res]
     md += ["", f"**{passed}/{len(res)} pass.**"]

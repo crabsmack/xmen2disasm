@@ -169,11 +169,35 @@ I/O `$A10000-$A1001F`, TMSS `$A14000`, work RAM `$FF0000-$FFFFFF`.
 - Unsure after real effort: `unk_<Module>_XXXXXX` plus a header saying what is
   known (≤5% allowed). Never a confident-sounding guess: wrong names spread.
 
+## Long checks: never measure the same code twice (2026-12-01)
+
+The user's rules for every project's long suites, applied here:
+- **The ledger.** Every `phase.py N` run (2-7) writes a line with both repos' commits, the game
+  repo's engine and any uncommitted files to the main checkout's `build/ledger.jsonl`, shared by
+  every worktree. The progress page names the commits. `uv run tools/ledger.py [--rev R --game-rev G]`
+  shows APPLIES / STALE: no relevant file changed since, in either repo. Docs, Markdown and agent
+  files are inert; `docs/presentation_ref.json` is not. A release or a new session reads it before
+  re-running anything, and reruns only what is STALE.
+- **Sized to the change.** Phases 5-7 take an hour or more. Per batch, run the game repo's gate and
+  the criteria the batch can change. Run the full `phase.py N` at the end of a run of batches,
+  before a merge others build on, and before a release. A commit that changes no code, checker or
+  build input gets no new measurement.
+- **Shared caches.** `build/phase_cache.json` is the main checkout's, merged under a lock. Runners
+  are keyed by their build's inputs (`tools/build_ids.py`, registered after each
+  `xmen2check.py build`), so a rebuild in another clone or directory of the same sources reuses
+  every result.
+- **One machine pool.** Each `pmap` job holds a machine-wide slot (`tools/slots.py`, shared with
+  the other suites on this machine). E4's render p99 and M3's late frames are measured with the machine's load
+  (`tools/load.py`). A miss while other work used at least an eighth of the CPUs is reported, not
+  failed.
+- **Not ready, not recorded.** Without the game repo or its engine checked out, `phase.py` exits 2
+  and records nothing.
+
 ## Autonomous mode ("work through phase N until it's done")
 
 **Phases 2-7**: loop until `uv run tools/phase.py N` exits 0, as in
 [docs/ROADMAP.md](docs/ROADMAP.md) "Working a phase autonomously": first failing criterion
-in table order, batches of ~5 items, notes + `phase.py N` + commit + push (every repo
+in table order, batches of ~5 items, notes + a measurement sized to the change (above) + commit + push (every repo
 touched) after each green batch. The phase's doc under `docs/phases/` says where its work
 and notes live and what to do first; skill `/first-divergence` for trace mismatches
 (K5/K6/K8, D1/D2/D6, P2); phase 4's per-function loop is `/decomp-function` with
