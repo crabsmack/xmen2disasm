@@ -275,8 +275,9 @@ def slotted(fn):
     """fn holding one of the machine's slots while it runs (tools/slots.py: one pool for every
     project's suites on this machine, 2026-12-01). A pmap inside a pmap job runs its jobs without
     slots: the outer job holds one, and inner jobs waiting on slots the outer ones hold would
-    deadlock."""
-    nested = getattr(_IN_JOB, "on", False)
+    deadlock. A pmap started on a thread with `_IN_JOB.urgent` set (smoke()) takes none either: it is a few short
+    runs whose point is to fail fast."""
+    nested = getattr(_IN_JOB, "on", False) or getattr(_IN_JOB, "urgent", False)
 
     def run(item):
         import slots
@@ -1161,6 +1162,18 @@ SMOKE_RUNS = ("tas", "fuzz-01800-s1", "fuzz-01800-s2")     # its verify: a TAS p
 
 
 def smoke(tr: "Traces") -> str | None:
+    """_smoke without machine slots. Why (2026-12-02, the v1.7.0 gate): phase 7 starts its 76 D1
+    reference runs on a thread as the smoke begins; with every job holding a slot (2026-12-01) they
+    took all 14 and the smoke waited behind them, passing at 633 s instead of ~90 s: a broken runner
+    would have been found ~9 minutes late. Its few runs now go past the pool."""
+    _IN_JOB.urgent = True
+    try:
+        return _smoke(tr)
+    finally:
+        _IN_JOB.urgent = False
+
+
+def _smoke(tr: "Traces") -> str | None:
     """The gates' first stage (LESSONS.md harness item 5, fail fast): minutes of what a broken runner,
     engine or harness fails first, so phase.py 5-7 (25-90 min) stop at once with the reason: a
     branched verify process; the native TAS against stepped-gen, plain, at 144 Hz (the present
