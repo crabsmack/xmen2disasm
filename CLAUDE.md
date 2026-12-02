@@ -192,6 +192,12 @@ The user's rules for every project's long suites, applied here:
   failed.
 - **Not ready, not recorded.** Without the game repo or its engine checked out, `phase.py` exits 2
   and records nothing.
+- **Submodules on their pins** (2026-12-02). A fast-forward landing moves a pin, not the submodule's
+  checkout: XMen2Recomp's main checkout sat two engine pins behind for a month. Before measuring,
+  `phase.py` checks every submodule of both repos (recursively): behind its pin and clean, it is
+  checked out at the pin; behind with local edits, or the pin not fetched, it exits 2; ahead, it is
+  measured as it is and the ledger records it as uncommitted. XMen2Recomp's main checkout also sets
+  `submodule.recurse=true`, so landings move its checkouts.
 
 ## Autonomous mode ("work through phase N until it's done")
 

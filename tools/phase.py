@@ -2569,6 +2569,56 @@ def not_ready(phase: int) -> str | None:
     eng = root / "segagenesisrecomp"
     if not (eng / "runner").is_dir():
         return f"{root.name}'s engine submodule is not checked out (git submodule update --init --recursive)"
+    for repo, name in ((root, root.name), (ROOT, "xmen2disasm")):
+        for rel in submodule_paths(repo):
+            if (why := on_pin(repo, rel, f"{name}/{rel}")):
+                return why
+    return None
+
+
+def submodule_paths(repo: Path) -> list[str]:
+    gm = repo / ".gitmodules"
+    if not gm.is_file():
+        return []
+    return re.findall(r"^\s*path\s*=\s*(.+?)\s*$", gm.read_text(errors="replace"), re.M)
+
+
+def on_pin(repo: Path, rel: str, where: str) -> str | None:
+    """The submodule at `rel` (and its own checked-out submodules) on the commit `repo` pins (its
+    index), or why not (None: ready). Why (2026-12-02): landings fast-forward the main checkouts,
+    which moves a pin but not the submodule's checkout; XMen2Recomp's engine sat on 2026-10-25's
+    commit, two pins behind, its CPU core and xmen2disasm behind too, and a build there linked old
+    engine code with new game code (2026-11-19). Behind the pin and clean: checked out at the pin
+    (the pin contains it, nothing is lost). Behind with local edits, or the pin not fetched: not
+    ready. Ahead or on another line: a deliberate move, measured as it is (the ledger records it as
+    uncommitted)."""
+    def g(cwd: Path, *a: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+    sub = repo / rel
+    if not (sub / ".git").exists():
+        return None   # not checked out (an optional one): what needs it says so
+    m = re.match(r"160000 ([0-9a-f]{40}) ", g(repo, "ls-files", "-s", "--", rel).stdout)
+    head = g(sub, "rev-parse", "HEAD").stdout.strip()
+    if m and head and head != m.group(1):
+        pin = m.group(1)
+        if g(sub, "cat-file", "-e", f"{pin}^{{commit}}").returncode:
+            return f"{where} is at {head[:9]}; its pin {pin[:9]} isn't fetched (git submodule update --init --recursive)"
+        behind = g(sub, "merge-base", "--is-ancestor", head, pin).returncode == 0
+        edits = g(sub, "status", "--porcelain", "--ignore-submodules=all").stdout.strip()
+        if behind and edits:
+            return (f"{where} is at {head[:9]}, behind its pin {pin[:9]}, with local edits: commit or set "
+                    "them aside, then git submodule update --init --recursive")
+        if behind:
+            r = g(repo, "submodule", "update", "--init", "--", rel)
+            if r.returncode:
+                return f"{where} is behind its pin {pin[:9]} and checking it out failed: {(r.stdout + r.stderr).strip()[-300:]}"
+            print(f"prepare: {where} was at {head[:9]}, behind its pin {pin[:9]}: checked out the pin", flush=True)
+        else:
+            print(f"prepare: {where} is at {head[:9]}, not its pin {pin[:9]} (ahead or on another line): "
+                  "measured as it is, recorded as uncommitted", flush=True)
+    for inner in submodule_paths(sub):
+        if (why := on_pin(sub, inner, f"{where}/{inner}")):
+            return why
     return None
 
 
