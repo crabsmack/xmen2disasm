@@ -17,7 +17,9 @@ after every run of phases 2-7; its progress pages name both commits.
 
 "Still applies": no commit since, in either repo, changed a file that can change a result. Inert:
 docs/** (but docs/presentation_ref.json, the E4/E5/M4 reference), Markdown, .claude/, .agents/,
-.codex/, .github/. A change of the engine submodule's commit is a change of the game repo.
+.codex/, .github/. A change of the engine submodule's commit is a change of the game repo. A C/C++
+source whose change is to its comments only, every line keeping its number, is inert too
+(`comment_only`), committed or not; the reason line names it.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import argparse
 import datetime
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -62,9 +65,88 @@ def relevant(files: list[str]) -> list[str]:
     return out
 
 
+# C and C++ sources: a change to their comments alone changes no result. Why (2026-12-06): a one-line
+# comment fix in a C header made three phase records stale in another port of the same shape,
+# though the rebuilt runner was byte-identical. The user: "don't force a rebuild on comment only
+# changes, or whatever you think is best". The build itself is not skipped (a compiler reads the
+# changed file); its runner comes out the same, so its cached results are found by its bytes.
+C_SOURCES = (".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inl")
+
+
+def strip_c_comments(text: str) -> str | None:
+    """`text` with each C/C++ comment read as the compiler does, one space, keeping the line breaks
+    it held (every line keeps its number: `__LINE__` can reach a binary), and trailing blanks
+    dropped. None when the text has what this reader does not follow (a raw string literal, a //
+    comment continued by a backslash): such a file is never called comment-only."""
+    text = text.replace("\r\n", "\n")
+    if re.search(r'(?<![A-Za-z0-9_])(?:u8|[uUL])?R"', text):
+        return None
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            if text[i:j].endswith("\\"):
+                return None
+            out.append(" ")
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j < 0:
+                return None
+            out.append(" " + "\n" * text.count("\n", i, j))
+            i = j + 2
+        else:
+            j = i
+            while j < n and text[j] not in "\"'/":
+                j += 1
+            if j == i:          # a lone '/'
+                j = i + 1
+            out.append(text[i:j])
+            i = j
+    lines = "".join(out).split("\n")
+    # blank lines at the end move no line: a comment added there is comment-only too
+    return "\n".join(ln if ln.rstrip(" \t").endswith("\\") else ln.rstrip(" \t") for ln in lines).rstrip("\n")
+
+
+def comment_only(repo: Path, f: str, a: str, b: str | None = None) -> bool:
+    """True when C/C++ file `f` of `repo` at commit `a` and at commit `b` (None: the working tree)
+    differ in their comments only (strip_c_comments). Anything else, an added or deleted file, is
+    False."""
+    if not f.lower().endswith(C_SOURCES):
+        return False
+
+    def blob(rev: str) -> str | None:
+        r = subprocess.run(["git", "show", f"{rev}:{f}"], cwd=repo, capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+    old = blob(a)
+    if b is None:
+        try:
+            new = (repo / f).read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return False
+    else:
+        new = blob(b)
+    if old is None or new is None:
+        return False
+    so, sn = strip_c_comments(old), strip_c_comments(new)
+    return so is not None and so == sn
+
+
 def _dirty(repo: Path) -> list[str]:
     st = _git(repo, "status", "--porcelain", "--untracked-files=normal") or ""
-    return relevant([ln[3:].split(" -> ")[-1].strip('"') for ln in st.splitlines() if len(ln) > 3])
+    files = relevant([ln[3:].split(" -> ")[-1].strip('"') for ln in st.splitlines() if len(ln) > 3])
+    return [f for f in files if not comment_only(repo, f, "HEAD")]
 
 
 def state(game: Path | None) -> dict:
@@ -92,13 +174,16 @@ def note(kind: str, name: str, ok: bool, summary: str, game: Path | None = None,
         return None
 
 
-def _since(repo: Path, old: str, new: str) -> tuple[bool | None, list[str], int]:
-    """(ok, relevant files changed, commits) from old to new in repo; ok None when git can't tell."""
+def _since(repo: Path, old: str, new: str) -> tuple[bool | None, list[str], int, list[str]]:
+    """(ok, relevant files changed, commits, C/C++ files changed in comments only) from old to new
+    in repo; ok None when git can't tell."""
     if _git(repo, "merge-base", "--is-ancestor", old, new) is None:
-        return None, [], 0
+        return None, [], 0, []
     changed = relevant((_git(repo, "diff", "--name-only", old, new) or "").splitlines())
+    comments = [f for f in changed if comment_only(repo, f, old, new)]
+    changed = [f for f in changed if f not in comments]
     n = len((_git(repo, "rev-list", f"{old}..{new}") or "").split())
-    return not changed, changed, n
+    return not changed, changed, n, comments
 
 
 def applies(e: dict, rev: str = "HEAD", game_rev: str = "HEAD", game: Path | None = None) -> tuple[bool | None, str]:
@@ -112,12 +197,13 @@ def applies(e: dict, rev: str = "HEAD", game_rev: str = "HEAD", game: Path | Non
         target = (_git(repo, "rev-parse", new) or "").strip()
         if not target:
             return None, f"{label}: {new} is not a commit there"
-        ok, changed, n = _since(repo, old, target)
+        ok, changed, n, comments = _since(repo, old, target)
         if ok is None:
             return None, f"{label}: {old[:7]} is not an ancestor of {target[:7]}"
         if not ok:
             return False, f"{label}: {len(changed)} files changed since: {', '.join(changed[:4])}"
-        why.append(f"{label} +{n} commits" if n else f"{label} same commit")
+        also = f" ({len(comments)} changed in comments only: {', '.join(comments[:3])})" if comments else ""
+        why.append((f"{label} +{n} commits" if n else f"{label} same commit") + also)
     if e.get("engine_rev") and game:
         eng = (_git(game / "segagenesisrecomp", "rev-parse", "HEAD") or "").strip()
         if game_rev == "HEAD" and eng and eng != e["engine_rev"]:

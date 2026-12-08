@@ -15,9 +15,13 @@ every half second; the first wait of a stretch is logged.
 
     with slot(log=print):
         subprocess.run(runner)
+    with slot(n=4, log=print):          # a group: four peers that must start together
+        start_peers(env={**os.environ, HELD_ENV: "1"})   # each peer's own slot() is then a no-op
     held_here()        # slots this process holds now (the load meter subtracts them)
 
-DKIT_SLOTS=N sets the count; DKIT_SLOTS=0 turns slots off (no waiting, no files).
+DKIT_SLOTS=N sets the count; DKIT_SLOTS=0 turns slots off (no waiting, no files). DKIT_SLOT_HELD=1
+(HELD_ENV) in a runner's environment: the process that started it holds its slot (set it only on
+the runner itself, never on a tool that starts pools of runners).
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import threading
 import time
 from pathlib import Path
 
+HELD_ENV = "DKIT_SLOT_HELD"
 _lock = threading.Lock()
 _here = {"held": 0, "waited_log": 0.0}
 _count_cache: list[int] = []
@@ -124,47 +129,96 @@ def held_here() -> int:
         return _here["held"]
 
 
-class slot:
-    """Hold one machine slot for the block (waits for a free one). No-op when slots are off."""
+def parent_holds() -> bool:
+    """True when the process that started this one took this process's slot already (HELD_ENV)."""
+    return os.environ.get(HELD_ENV, "") == "1"
 
-    def __init__(self, log=None, poll_s: float = 0.5):
-        self.log, self.poll_s, self.f = log, poll_s, None
+
+def _take_one(d: Path, n: int):
+    for i in range(n):
+        f = open(d / f"slot-{i:02d}.lock", "a+b")
+        if _try_lock(f):
+            return f
+        f.close()
+    return None
+
+
+class slot:
+    """Hold `n` machine slots for the block (waits until they are free). No-op when slots are off,
+    or when the parent holds this process's slot (HELD_ENV).
+
+    n > 1 is a group: runners that must start together (a netplay session's peers, each waiting
+    for the others; one started minutes late fails the session). A group takes the machine's group
+    gate (another lock file) and then its slots one at a time, so two groups never each hold half of
+    what they need; single slots never take the gate and finish on their own, so a group waits at
+    most for them. A group larger than the machine takes every slot. Never ask for a group while
+    holding a slot in the same thread of work: it may wait for itself."""
+
+    def __init__(self, log=None, poll_s: float = 0.5, n: int = 1):
+        self.log, self.poll_s, self.want = log, poll_s, max(1, n)
+        self.files: list = []
+
+    def _wait(self, t0: float, n: int, logged: bool, what: str) -> bool:
+        if self.log and not logged:
+            with _lock:
+                quiet = time.monotonic() - _here["waited_log"] < 60
+                _here["waited_log"] = time.monotonic()
+            if not quiet:
+                self.log(f"  (machine slots: {what}, by this or other projects; waiting)")
+        time.sleep(self.poll_s)
+        if time.monotonic() - t0 > 24 * 3600:
+            self._release()
+            raise TimeoutError("no machine slot freed in 24 h")
+        return True
 
     def __enter__(self) -> "slot":
         n = count()
-        if n <= 0:
+        if n <= 0 or parent_holds():
             return self
         d = slots_dir()
         d.mkdir(parents=True, exist_ok=True)
+        want = min(self.want, n)
         t0 = time.monotonic()
+        gate = None
         logged = False
-        while True:
-            for i in range(n):
-                f = open(d / f"slot-{i:02d}.lock", "a+b")
-                if _try_lock(f):
-                    self.f = f
+        if want > 1:
+            while gate is None:
+                g = open(d / "group.lock", "a+b")
+                if _try_lock(g):
+                    gate = g
+                else:
+                    g.close()
+                    logged = self._wait(t0, n, logged, "another group is gathering its slots")
+        try:
+            logged = False
+            while len(self.files) < want:
+                f = _take_one(d, n)
+                if f is not None:
+                    self.files.append(f)
                     with _lock:
                         _here["held"] += 1
-                    return self
-                f.close()
-            if self.log and not logged:
-                with _lock:
-                    quiet = time.monotonic() - _here["waited_log"] < 60
-                    _here["waited_log"] = time.monotonic()
-                if not quiet:
-                    self.log(f"  (machine slots: all {n} held, by this or other projects; waiting)")
-                logged = True
-            time.sleep(self.poll_s)
-            if time.monotonic() - t0 > 24 * 3600:
-                raise TimeoutError("no machine slot freed in 24 h")
+                    continue
+                logged = self._wait(t0, n, logged, f"all {n} held" if want == 1 else
+                                    f"{len(self.files)} of the {want} this group needs")
+        except BaseException:
+            self._release()
+            raise
+        finally:
+            if gate is not None:
+                _unlock(gate)
+                gate.close()
+        return self
 
-    def __exit__(self, *exc) -> None:
-        if self.f is not None:
-            _unlock(self.f)
-            self.f.close()
-            self.f = None
+    def _release(self) -> None:
+        for f in self.files:
+            _unlock(f)
+            f.close()
             with _lock:
                 _here["held"] -= 1
+        self.files = []
+
+    def __exit__(self, *exc) -> None:
+        self._release()
 
 
 def held_anywhere() -> int:

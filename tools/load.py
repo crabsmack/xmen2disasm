@@ -10,13 +10,16 @@ reported, not failed (`under_load`).
 The meter samples once a second: busy logical CPUs from the system's idle/kernel/user times
 (GetSystemTimes; /proc/stat elsewhere), less the runners this process holds machine slots for
 (slots.held_here(), one CPU each). Its result: {"busy": mean busy CPUs, "others": mean CPUs busy
-with other work, "cpus": logical CPUs, "samples": n}.
+with other work, "cpus": logical CPUs, "samples": n, "seconds": metered seconds}. When the
+stage's runners are in other processes (a tool that starts the game), less_own() takes their
+measured CPU time (process_cpu_seconds) off instead.
 """
 from __future__ import annotations
 
 import os
 import sys
 import threading
+import time
 
 import slots   # tools/slots.py (tools/ is on sys.path when run as a tool)
 
@@ -49,8 +52,8 @@ def _times() -> tuple[int, int] | None:
 
 class Meter:
     def __init__(self, interval_s: float = 1.0, per_slot: float = 1.0):
-        """per_slot: CPUs each slot this process holds stands for (this repo: an M3 session job runs
-        two seat processes; other suites' runners are one each)."""
+        """per_slot: CPUs each slot this process holds stands for (1: a runner each; phase 7's
+        sessions hold one slot per seat, as a group, since slot groups)."""
         self.per_slot = per_slot
         self.interval_s = interval_s
         self.cpus = os.cpu_count() or 1
@@ -76,6 +79,7 @@ class Meter:
             self._others.append(max(0.0, busy - self.per_slot * slots.held_here()))
 
     def __enter__(self) -> "Meter":
+        self._t0 = time.monotonic()
         self._t = threading.Thread(target=self._run, daemon=True)
         self._t.start()
         return self
@@ -87,7 +91,38 @@ class Meter:
         n = len(self._busy)
         self.result = {"busy": round(sum(self._busy) / n, 1) if n else None,
                        "others": round(sum(self._others) / n, 1) if n else None,
-                       "cpus": self.cpus, "samples": n}
+                       "cpus": self.cpus, "samples": n, "seconds": round(time.monotonic() - self._t0, 1)}
+
+
+def less_own(result: dict, own_cpu_seconds: float | None) -> dict:
+    """A Meter result whose own runners ran in other processes, not under slots this process holds
+    (a checker that starts a tool that starts the game): `others` = busy less the runners' measured
+    CPU time over the metered seconds (process_cpu_seconds). Unknown own time: unchanged."""
+    out = dict(result)
+    if own_cpu_seconds is None or result.get("busy") is None or not result.get("seconds"):
+        return out
+    out["own"] = round(own_cpu_seconds / result["seconds"], 1)
+    out["others"] = round(max(0.0, result["busy"] - out["own"]), 1)
+    return out
+
+
+def process_cpu_seconds(proc) -> float | None:
+    """User + kernel CPU seconds of a finished subprocess.Popen (Windows: GetProcessTimes on its
+    handle, valid until the Popen is collected), else None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        c, e, k, u = (wintypes.FILETIME() for _ in range(4))
+        h = wintypes.HANDLE(int(proc._handle))
+        if not ctypes.windll.kernel32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k),
+                                                      ctypes.byref(u)):
+            return None
+        v = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+        return (v(k) + v(u)) / 1e7
+    except (OSError, AttributeError, TypeError, ValueError):
+        return None
 
 
 def under_load(measured: dict | None) -> float | None:

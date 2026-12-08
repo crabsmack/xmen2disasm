@@ -176,7 +176,8 @@ The user's rules for every project's long suites, applied here:
   repo's engine and any uncommitted files to the main checkout's `build/ledger.jsonl`, shared by
   every worktree. The progress page names the commits. `uv run tools/ledger.py [--rev R --game-rev G]`
   shows APPLIES / STALE: no relevant file changed since, in either repo. Docs, Markdown and agent
-  files are inert; `docs/presentation_ref.json` is not. A release or a new session reads it before
+  files are inert; `docs/presentation_ref.json` is not. A C/C++ source changed in its comments
+  only (every line keeping its number) is inert too, committed or not. A release or a new session reads it before
   re-running anything, and reruns only what is STALE.
 - **Sized to the change.** Phases 5-7 take an hour or more. Per batch, run the game repo's gate and
   the criteria the batch can change. Run the full `phase.py N` at the end of a run of batches,
@@ -187,7 +188,8 @@ The user's rules for every project's long suites, applied here:
   `xmen2check.py build`), so a rebuild in another clone or directory of the same sources reuses
   every result.
 - **One machine pool.** Each `pmap` job holds a machine-wide slot (`tools/slots.py`, shared with
-  the other suites on this machine). E4's render p99 and M3's late frames are measured with the machine's load
+  the other suites on this machine); a phase 7 netplay session holds one per seat, taken as a group
+  (`slot(n=seats)`), so two sessions never each hold half of what they need. E4's render p99 and M3's late frames are measured with the machine's load
   (`tools/load.py`). A miss while other work used at least an eighth of the CPUs is reported, not
   failed.
 - **Not ready, not recorded.** Without the game repo or its engine checked out, `phase.py` exits 2

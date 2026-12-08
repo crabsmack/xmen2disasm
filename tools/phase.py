@@ -19,6 +19,7 @@ compare their traces against this repo's reference runs (emu/runs/<run>/frames.c
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import itertools
 import json
@@ -292,12 +293,13 @@ def slotted(fn):
     return run
 
 
-def pmap(fn, items: list, jobs: int | None = None, cost_of=None) -> list:
+def pmap(fn, items: list, jobs: int | None = None, cost_of=None, own_slots: bool = False) -> list:
     """fn over items on JOBS threads (or `jobs`; each runs a subprocess); results in the items' order.
     Corpus runs (names) start longest first, so the last to finish are short ones; cost_of(item)
-    orders other items the same way. Each job holds a machine slot (slotted)."""
+    orders other items the same way. Each job holds a machine slot (slotted), unless own_slots: fn
+    takes its own (phase 7's sessions: one slot per seat, as a group, in session())."""
     cost = {i: cost_of(i) if cost_of else run_frames(i) if isinstance(i, str) else 0 for i in items}
-    gated = mem_gated(slotted(fn))
+    gated = mem_gated(fn if own_slots else slotted(fn))
     with ThreadPoolExecutor(max_workers=max(1, min(JOBS, jobs or JOBS))) as ex:
         futs = {i: ex.submit(gated, i) for i in sorted(items, key=lambda i: -cost[i])}
         return [futs[i].result() for i in items]
@@ -2008,6 +2010,8 @@ M3_LATE = 0.01            # late frames under `mid`, of a seat's frames
 # seats late that are on time alone (2026-10-22, w-clone: 38/3510 in the plan, 1-24/3512 alone). With
 # the WSL build made before the sessions (2026-10-26), 8 at once (M5: 33 seats) left every `mid` seat
 # as late as 4 at once did (at most 0.41% and 0.34%, of 1%): M3 430 -> 206 s, M5 187 -> 141 s
+# (since 2026-12-07 also bounded by the machine's slots: a session holds one per seat, as a group, so
+# an idle machine runs slots/2 two-seat or slots/4 four-seat sessions at once; DKIT_SLOTS=0 lifts that)
 SESSION_JOBS = int(os.environ.get("PHASE_SESSION_JOBS") or 8)
 LINK_COST = {"clean": 1.0, "mid": 1.03, "bad": 1.45}   # a session's wall time per frame, by link (2026-10-26)
 M4_IN_PLAY = 0.50         # each player's in-play share of the gameplay frames
@@ -2255,7 +2259,15 @@ def phase7(crit, fresh: bool) -> None:
         if rev and hit and hit.get("rev") == rev:
             data, err = hit["data"], ""
         else:
-            data, err = contract(*args, timeout=3600)
+            # the session's seats start together and wait for each other, so they take their machine
+            # slots as one group (tools/slots.py, 2026-12-02): one slot per seat, never half of them
+            # while another session holds the rest. run_plan's pmap holds none for this job (own_slots)
+            # (a session started inside a job that holds a slot takes none: a group asked for while
+            # holding a slot may wait for itself)
+            import slots
+            nested = getattr(_IN_JOB, "on", False) or getattr(_IN_JOB, "urgent", False)
+            with (contextlib.nullcontext() if nested else slots.slot(n=seats, log=lambda m: print(m, flush=True))):
+                data, err = contract(*args, timeout=3600)
             if data is not None and rev:
                 with tr.lock:
                     tr.cache["|".join(args)] = {"data": data, "rev": rev}
@@ -2289,7 +2301,7 @@ def phase7(crit, fresh: bool) -> None:
         cost = [((o.get("stats") or {}).get("sync_points") or 0) * LINK_COST.get(plan[i][1][3], 1.0)
                 for i, o in enumerate(offs)]
         return pmap(lambda i: (plan[i][0], session(*plan[i][1], **plan[i][2])), list(range(len(plan))),
-                    jobs=SESSION_JOBS, cost_of=lambda i: cost[i])
+                    jobs=SESSION_JOBS, cost_of=lambda i: cost[i], own_slots=True)
 
     def sessions_result(results: list[tuple[str, dict]]) -> tuple[list[str], int]:
         bad = [f"{n} ({r['err']})" for n, r in results if "err" in r]
@@ -2324,7 +2336,7 @@ def phase7(crit, fresh: bool) -> None:
                       {"host_opts": "widescreen=16:9", "extra": ("--seat-f10", M3_F10)}))
         plan3.append(("om-linux", ("om-linux", 2, om_in, "mid"), {"extra": ("--linux-seats", "1"), "cache": False}))
         import load
-        with load.Meter(per_slot=2.0) as m3_meter:   # late frames are a timing: measured with the load
+        with load.Meter() as m3_meter:   # late frames are a timing: measured with the load (a slot per seat)
             out3 = run_plan(plan3)
         bad3, good3 = sessions_result(out3)
         notes3 = [f"{good3}/{len(plan3)} sessions with 0 desyncs and the offline rows"]
