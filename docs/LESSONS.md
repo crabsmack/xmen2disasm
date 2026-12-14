@@ -263,6 +263,32 @@ writing VRAM. Every gate passed, every release shipped it, two playtests at 120-
   output with no independent reference a reference of its own from day one, and make an engine bump
   show any change to it.
 
+## The scroll step's plane size (2026-12-14: 954 TAS frames with a snap at 240 Hz)
+
+Checking for a flicker reported in another port (a per-line scroll that wraps within one period),
+the game repo's `lerp_wrap` turned out to take every scroll step modulo 1024 while X-Men 2's
+planes are 512 px (or 256) wide (VDP register 16). A camera crossing a plane's edge then read as a
+step of about 500 px, over `SNAP_SCROLL`, and the frames in between jumped straight to the next
+frame: 2,841 in-between pictures in 954 logic frames at 240 Hz, 0 whole frames. Fixed in the game
+repo's bcd0734 (`plane_px` from register 16); `tas-144hz` re-accepted at d7c2d98 (75/103 chunks;
+the previous present.cpp built in the same tree equalled the old reference 103/103).
+
+- **The other port's fix was not ported.** Its hold (keep a reversed, outsized step at the next
+  frame's value) fired 25 times on this TAS, all in full-screen scroll and all on ordinary camera
+  reversals, where it would snap the camera; the TAS never leaves full-screen scroll (0 mode
+  changes logged). Port a fix where the game has the cause, not where it has the code.
+- **Measure the instrument before the bug.** The first port of that hold flagged 980 words in 971
+  frames: almost all of them were the modulo-1024 mistake, not wraps. A probe that fires on most
+  frames is reporting a bug of its own.
+- **Give `XMEN2_BUILD` an absolute path.** A relative one (`build-full`) reached `xmen2check.py
+  verify`'s runner from another working directory (`cannot open 'build-full\verify\tas.input'`),
+  so phase 5's P2, P8 and P9 failed inside phase 6's E1 and a 1.7 h record told nothing about
+  them; rerun with the absolute path, they passed.
+- **A presentation candidate file holds every reference's last measurement.** `accept-presentation`
+  refuses while any of them was measured on another game commit (here `scene1-4p`, last measured
+  by phase 7), so a change that alters only one picture still needs the phase that measures each
+  of them run on its commit: plan phase 7, not phase 6, for a change to high_fps.
+
 ## For the next game (shared kit)
 
 **Transfers directly:**
