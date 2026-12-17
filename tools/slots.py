@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -67,6 +68,7 @@ GB_ENV = "DKIT_SLOT_GB"
 QUIET_ENV = "DKIT_QUIET_TOKEN"
 DRAIN_ENV = "DKIT_QUIET_DRAIN_S"
 DIR_ENV = "DKIT_SLOTS_DIR"
+QUIET_LOOKS = 5
 _lock = threading.Lock()
 _here = {"held": 0, "waited_log": 0.0}
 _count_cache: list[int] = []
@@ -218,8 +220,13 @@ def _locked_by_other(p: Path) -> bool:
 def quiet_holder() -> dict | None:
     """The quiet lease's holder ({"pid", "label", "token", "since", "by_hand"}) while one holds it, else None."""
     d = slots_dir()
-    if not _locked_by_other(d / "quiet.lock"):
-        return None
+    # A look takes the lock for an instant, so two looks at once each see "held": a lease nobody has. A real one
+    # is still held at every look again (30 waiting threads made 35 such leases in 8 minutes, 2026-12-17).
+    for k in range(QUIET_LOOKS):
+        if not _locked_by_other(d / "quiet.lock"):
+            return None
+        if k + 1 < QUIET_LOOKS:
+            time.sleep(random.uniform(0.005, 0.02))
     try:
         info = json.loads((d / "quiet.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
