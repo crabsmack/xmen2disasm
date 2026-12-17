@@ -220,8 +220,12 @@ def _locked_by_other(p: Path) -> bool:
 def quiet_holder() -> dict | None:
     """The quiet lease's holder ({"pid", "label", "token", "since", "by_hand"}) while one holds it, else None."""
     d = slots_dir()
-    # A look takes the lock for an instant, so two looks at once each see "held": a lease nobody has. A real one
-    # is still held at every look again (30 waiting threads made 35 such leases in 8 minutes, 2026-12-17).
+    # A look takes the lock for an instant, so two looks at once each see "held": a lease nobody has (30 waiting
+    # threads saw 35 in 8 minutes, 2026-12-17). So no lock is touched unless a holder's quiet.json is there (it is
+    # written right after the lock; a slot granted in between is one the drain waits for), and one left by a
+    # killed holder is a lease only if the lock is held at every look again.
+    if not (d / "quiet.json").exists():
+        return None
     for k in range(QUIET_LOOKS):
         if not _locked_by_other(d / "quiet.lock"):
             return None
