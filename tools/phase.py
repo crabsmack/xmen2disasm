@@ -1436,7 +1436,8 @@ def phase5(crit, fresh: bool, draft: bool = False) -> None:
 P6_IDS = [f"E{i}" for i in range(7)]
 P6_OPTIONS = ("full_rate_2p", "high_fps", "widescreen", "widescreen_gameplay")   # the last: R8 (2026-10-22)
 P6_ALL_OFF = "full_rate_2p=0,high_fps=0,widescreen=0,widescreen_gameplay=0"
-P6_AUTO = ("high_fps", "widescreen")   # default auto (the user, 2026-10-30): the display's; no window: off
+P6_AUTO = ("high_fps", "widescreen",   # default auto (the user, 2026-10-30): the display's; no window: off
+           "full_rate_2p")              # (the user, 2026-12-21): on when played; no window: off
 E5_MODES = (("presentation", "widescreen=16:9"), ("gameplay", "widescreen=16:9,widescreen_gameplay=1"))   # R8
 E4_RATES = (120, 144)
 E4_PROBES = 10                 # latency probes over the TAS's gameplay frames

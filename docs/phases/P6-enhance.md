@@ -93,7 +93,11 @@ Checked by `uv run tools/phase.py 6` (writes `docs/progress/P6.md`). Requires ph
   aspect ratio"): `high_fps` and `widescreen` default to `auto`, the display the window opens on
   (its rate when over 60 Hz; 16:9 when wider than 3:2), else off. Presentation only, and with no
   window (every traced run) `auto` is off, so the checks against the original are unchanged; E2
-  takes `auto` as their default (xmen2-pc b9d1fc6).*
+  takes `auto` as their default (xmen2-pc b9d1fc6).* *Later (the user, 2026-12-21, after a
+  four-player slowdown report, GitHub issue #9: "have full rate 2 player defaulting on"):
+  `full_rate_2p` defaults to `auto` too: on in a played run, off with no window, so every traced
+  run still plays the original's half rate; online the host's resolved value is sealed. E2 takes
+  `auto` as its default.*
 - **R2 Sources. Ruled: keep the byte matches.** Phase 5's R4 continues: every source keeps
   compiling in all three modes, the files that byte-match keep matching, and `verify` keeps
   proving the rest. Option code goes in native-only branches (`#if defined(XMEN2_NATIVE)`), and
