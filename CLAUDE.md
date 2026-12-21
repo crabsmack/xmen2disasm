@@ -190,8 +190,14 @@ The user's rules for every project's long suites, applied here:
 - **One machine pool.** Each `pmap` job holds a machine-wide slot (`tools/slots.py`, shared with
   the other suites on this machine); a phase 7 netplay session holds one per seat, taken as a group
   (`slot(n=seats)`), so two sessions never each hold half of what they need. E4's render p99 and M3's late frames are measured with the machine's load
-  (`tools/load.py`). A miss while other work used at least an eighth of the CPUs is reported, not
-  failed.
+  (`tools/load.py`) and Windows' servicing in their window (`tools/servicing.py`, 2026-12-21: update
+  and Store installs, Defender scans, shadow copies, driver installs). A miss while other work used
+  at least an eighth of the CPUs, or with servicing beside it, is NOT COUNTED: neither a pass nor a
+  fail (phase.py exits 3 when nothing else fails), never a clean pass in the ledger; rerun alone.
+- **Background priority** (2026-12-21). `tools/build.py`'s import lowers every tool that imports it
+  (and phase.py, cc.py, decomp.py, the emu scripts directly) to CPU below normal, I/O and memory
+  low, inherited by everything they start (`tools/priority.py`; `uv run tools/priority.py` checks
+  it). `XMEN2_PRIORITY=normal` turns it off for a timing that must not yield.
 - **Not ready, not recorded.** Without the game repo or its engine checked out, `phase.py` exits 2
   and records nothing.
 - **Submodules on their pins** (2026-12-02). A fast-forward landing moves a pin, not the submodule's

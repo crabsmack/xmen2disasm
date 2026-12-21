@@ -43,6 +43,12 @@ import numpy as np
 EMU_DIR = Path(__file__).resolve().parent
 ROOT = EMU_DIR.parent
 ROM = ROOT / "xmen2.bin"
+if str(ROOT / "tools") not in sys.path:
+    sys.path.append(str(ROOT / "tools"))
+import priority  # noqa: E402
+
+# every emulator run (corpus, export_input, dump_state, ...) at background priority (tools/priority.py)
+priority.lower_priority()
 TAS = EMU_DIR / "corpus" / "tas" / "tas-4473M.bk2"
 BK2_ORDER = "UDLRABCSXYZM"  # BizHawk GEN log order: Up Down Left Right A B C Start X Y Z Mode
 PAD_BITS = {"U": 0x001, "D": 0x002, "L": 0x004, "R": 0x008, "B": 0x010, "C": 0x020, "A": 0x040,

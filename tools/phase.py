@@ -8,7 +8,9 @@
     uv run tools/phase.py status       # last recorded result of every phase
 
 Exit 0 only when every criterion of the phase passes. The first failing criterion is the
-autonomous loop's next job. Criteria live in docs/phases/PN-*.md; this file is their
+autonomous loop's next job. Exit 3 when none fails but a timing over its bound was NOT COUNTED
+(measured beside other work or while Windows serviced the machine: UNCOUNTED below): neither a pass
+nor a fail, rerun the phase alone. Criteria live in docs/phases/PN-*.md; this file is their
 measurement. Never weaken a check here to make it pass: changing a criterion needs the
 user's approval, recorded in the phase doc.
 
@@ -36,7 +38,9 @@ from datetime import date
 from pathlib import Path
 
 import build
+import priority
 
+priority.lower_priority()   # background priority for the phase and every runner it starts (build's import did it too)
 ROOT = build.ROOT
 COMPARED = ["ram_crc32", "vram_crc32", "cram_crc32", "vsram_crc32"]
 REPORTED = ["z80_crc32"]
@@ -75,6 +79,36 @@ def public(detail: str) -> str:
         for s in {str(base), str(base).replace("\\", "/"), str(base).replace("/", "\\")}:
             detail = detail.replace(s, name)
     return detail
+
+
+# A timing over its bound measured while other work used the machine (tools/load.py, the user's rule of
+# 2026-12-01: "when there's contention with other work, don't let timings block") or while Windows was
+# servicing it (tools/servicing.py, 2026-12-21: updates, Store installs, Defender scans, shadow copies,
+# driver installs) is neither a pass nor a fail: the criterion doesn't fail on it, its detail carries
+# this mark with what was beside it, it prints as NOT COUNTED, and the ledger never records the run as
+# a clean pass. Under its bound a timing passes whatever ran beside it. Upper case: prose never writes it.
+UNCOUNTED = "NOT COUNTED"
+
+
+def uncounted(text: str) -> str:
+    """text marked not counted: '<text>, NOT COUNTED: rerun alone'."""
+    return f"{text}, {UNCOUNTED}: rerun alone"
+
+
+def verdict(ok: bool, detail: str) -> str:
+    """PASS, FAIL or NOT COUNTED (a criterion that passed only because a timing over its bound was not counted)."""
+    return "FAIL" if not ok else UNCOUNTED if UNCOUNTED in detail else "PASS"
+
+
+def timing_beside(meter: dict, window) -> tuple[str, str]:
+    """For a timing over its bound: (why it is not counted, '' when it counts). Other work's load
+    first (load.note), else Windows' servicing events in the stage's window (servicing.Window)."""
+    import load
+    if load.under_load({"load": meter}):
+        return "load", load.note({"load": meter})
+    import servicing
+    ev = window.events()
+    return ("servicing", servicing.note(ev)) if ev else ("", "")
 
 
 def runs_dir() -> Path:
@@ -1247,7 +1281,7 @@ def phase5(crit, fresh: bool, draft: bool = False) -> None:
 
     def put(cid: str, ok: bool, detail: str) -> None:
         res[cid] = (bool(ok), detail)
-        say(f"{'PASS' if ok else 'FAIL'}  {cid} {' '.join(detail.split())[:240]}")
+        say(f"{verdict(ok, detail)}  {cid} {' '.join(detail.split())[:240]}")
 
     def report() -> None:
         for cid in P5_IDS:
@@ -1619,7 +1653,7 @@ def phase6(crit, fresh: bool) -> None:
 
     def put(cid: str, ok: bool, detail: str) -> None:
         res[cid] = (bool(ok), detail)
-        say(f"{'PASS' if ok else 'FAIL'}  {cid} {' '.join(detail.split())[:240]}")
+        say(f"{verdict(ok, detail)}  {cid} {' '.join(detail.split())[:240]}")
 
     def report() -> None:
         for cid in P6_IDS:
@@ -1790,7 +1824,9 @@ def phase6(crit, fresh: bool) -> None:
             return ("--load-states", str(Path(t["csv"]).parent / "states")) if keep and t.get("ok") else ()
         t0 = time.monotonic()
         import load
-        with load.Meter() as e4_meter:   # the render p99 is a timing: measured with the machine's load
+        import servicing
+        # the render p99 is a timing: measured with the machine's load and Windows' servicing in its window
+        with load.Meter() as e4_meter, servicing.Window() as e4_window:
             fb, off_p, on, ctl = pmap(lambda k: (native("tas", "--fb") if k == 0 else producer("--present-log") if k == 1
                                                  else producer("--options", "high_fps=144", "--present-log") if k == 2
                                                  else native("tas", "--options", "high_fps=144", "--present-log", "--frames",
@@ -1814,16 +1850,18 @@ def phase6(crit, fresh: bool) -> None:
             share = pr.get("sprites_matched", 0) / pr["sprites"] if pr.get("sprites") else 0.0
             p99 = pr.get("render_us_p99")
             odd = uneven(p_on, 144)
-            # the user (2026-12-01): a timing over its bound while other work used the machine is
-            # reported, not failed (tools/load.py)
-            p99_loaded = p99 is not None and p99 >= E4_RENDER_P99_US and load.under_load({"load": e4_meter.result})
+            # a timing over its bound while other work used the machine (the user, 2026-12-01) or while
+            # Windows serviced it (2026-12-21) is not counted (UNCOUNTED): reported, not failed
+            p99_beside = (timing_beside(e4_meter.result, e4_window) if p99 is not None and p99 >= E4_RENDER_P99_US
+                          else ("", ""))
             ok4 &= (wrong_fb is None and late is None and odd is None and share >= E4_MATCHED and p99 is not None
-                    and (p99 < E4_RENDER_P99_US or bool(p99_loaded)))
+                    and (p99 < E4_RENDER_P99_US or bool(p99_beside[0])))
             notes.append(("TAS whole frames equal P7's" if wrong_fb is None else f"TAS whole frame of sync {wrong_fb} differs from --fb")
                          + ("; on time" if late is None else f"; whole frame of sync {late} not at the 60 Hz time")
                          + ("; frames even" if odd is None else f"; TAS at 144 Hz, frames not even ({odd})")
-                         + f"; {share:.1%} of sprites interpolated (need {E4_MATCHED:.0%}); render p99 {p99} us (< {E4_RENDER_P99_US})"
-                         + (f"{load.note({'load': e4_meter.result})}, not counted: rerun alone" if p99_loaded else ""))
+                         + f"; {share:.1%} of sprites interpolated (need {E4_MATCHED:.0%}); "
+                         + (uncounted(f"render p99 {p99} us (< {E4_RENDER_P99_US}){p99_beside[1]}") if p99_beside[0]
+                            else f"render p99 {p99} us (< {E4_RENDER_P99_US})"))
             # what the share above can't see (it counts planned moves): the renderer's sprite table at
             # every render, the frames in between against the presentation reference, and the negative
             # control, the bug of 2026-10-24 (--sat-selftest), which both must catch
@@ -2007,6 +2045,11 @@ M3_SEAT_OWN = "high_fps=144,widescreen=0"                 # seat 1's own command
 M3_GAMEPLAY = ",widescreen_gameplay=1"                    # R12: with it the host's 16:9 view is sealed too
 M3_F10 = "1:600"                                          # R12: seat 1 presses F10 (its own view, from the next screen)
 M3_LATE = 0.01            # late frames under `mid`, of a seat's frames
+# M5's sessions run the game options a played game has by default (approved by the user 2026-12-21):
+# full_rate_2p is `auto`, on in every played game and off headless, so a session with no options
+# measured a game no player runs. A session shape runs the options a player's game runs with.
+M5_PLAYED = "full_rate_2p=1"
+M5_HOST = "players=4," + M5_PLAYED
 # sessions at a time: each seat runs in real time, and 11 sessions at once (22 seats and a WSL one) made
 # seats late that are on time alone (2026-10-22, w-clone: 38/3510 in the plan, 1-24/3512 alone). With
 # the WSL build made before the sessions (2026-10-26), 8 at once (M5: 33 seats) left every `mid` seat
@@ -2073,7 +2116,7 @@ def phase7(crit, fresh: bool) -> None:
 
     def put(cid: str, ok: bool, detail: str) -> None:
         res[cid] = (bool(ok), detail)
-        say(f"{'PASS' if ok else 'FAIL'}  {cid} {' '.join(detail.split())[:240]}")
+        say(f"{verdict(ok, detail)}  {cid} {' '.join(detail.split())[:240]}")
 
     def report() -> None:
         for cid in P7_IDS:
@@ -2337,7 +2380,9 @@ def phase7(crit, fresh: bool) -> None:
                       {"host_opts": "widescreen=16:9", "extra": ("--seat-f10", M3_F10)}))
         plan3.append(("om-linux", ("om-linux", 2, om_in, "mid"), {"extra": ("--linux-seats", "1"), "cache": False}))
         import load
-        with load.Meter() as m3_meter:   # late frames are a timing: measured with the load (a slot per seat)
+        import servicing
+        # late frames are a timing: measured with the load (a slot per seat) and Windows' servicing
+        with load.Meter() as m3_meter, servicing.Window() as m3_window:
             out3 = run_plan(plan3)
         bad3, good3 = sessions_result(out3)
         notes3 = [f"{good3}/{len(plan3)} sessions with 0 desyncs and the offline rows"]
@@ -2371,10 +2416,12 @@ def phase7(crit, fresh: bool) -> None:
                     seal_bad.append(f"{name} seat {seat} widescreen={eff.get('widescreen')} (want {ws})")
         notes3.append(f"rollbacks under latency {rolled}" + (f"; late frames over {M3_LATE:.0%}: {late[0]}" if late else ""))
         # the user (2026-12-01): late frames measured while other work used the machine are reported,
-        # not failed (v1.4.0's M3: 51/3,559 late under another project's load, <= 11 alone)
-        late_loaded = bool(late) and load.under_load({"load": m3_meter.result})
+        # not failed (v1.4.0's M3: 51/3,559 late under another project's load, <= 11 alone); so are
+        # late frames while Windows serviced the machine (2026-12-21; UNCOUNTED)
+        late_beside = timing_beside(m3_meter.result, m3_window) if late else ("", "")
+        late_loaded = bool(late_beside[0])
         if late_loaded:
-            notes3.append(f"late frames{load.note({'load': m3_meter.result})}, not counted: rerun alone")
+            notes3.append(uncounted(f"late frames{late_beside[1]}"))
         if seal_bad:
             notes3.append(f"options not sealed: {', '.join(seal_bad[:3])}")
         if bad3:
@@ -2514,9 +2561,9 @@ def phase7(crit, fresh: bool) -> None:
         if not f.is_file():
             missing5.append(f.name)
             continue
-        plan5.append((f"m5-{name}", (f"m5-{name}", 4, f, "mid"), {"host_opts": "players=4", "scene": sc, "transport": "hub"}))
+        plan5.append((f"m5-{name}", (f"m5-{name}", 4, f, "mid"), {"host_opts": M5_HOST, "scene": sc, "transport": "hub"}))
     if om_in is not None:
-        plan5.append(("ice-om", ("ice-om", 2, om_in, "clean"), {"transport": "ice"}))
+        plan5.append(("ice-om", ("ice-om", 2, om_in, "clean"), {"host_opts": M5_PLAYED, "transport": "ice"}))
     else:
         missing5.append(f"{TWO_PLAYER_RUN} input")
     out5 = run_plan(plan5)
@@ -2531,8 +2578,10 @@ def phase7(crit, fresh: bool) -> None:
     phase6(lambda c, ok, d: p6.__setitem__(c, (bool(ok), d)), fresh)
     need = [f"E{i}" for i in range(1, 6)]
     failing = [c for c in need if not p6.get(c, (False, ""))[0]]
+    not_counted = [c for c in need if c not in failing and UNCOUNTED in p6.get(c, (False, ""))[1]]
     put("M1", not failing, f"phase 6's {'/'.join(need)}: " + (
-        "all pass" if not failing else
+        (uncounted(f"all pass but {'/'.join(not_counted)}, a timing over its bound beside other work or Windows' "
+                   f"servicing") if not_counted else "all pass") if not failing else
         f"{len(failing)} failing, first {failing[0]}: {p6.get(failing[0], (False, 'not measured'))[1][:200]}"))
 
     # M6: the packages, with players and netplay, and the user's word
@@ -2726,17 +2775,22 @@ def main() -> int:
     else:
         {2: phase2, 3: phase3}[phase](crit, args.fresh)
 
-    passed = sum(ok for _c, ok, _d in res)
+    # a criterion NOT COUNTED (UNCOUNTED) didn't fail, and isn't a pass either
+    not_counted = [c for c, ok, d in res if verdict(ok, d) == UNCOUNTED]
+    passed = sum(verdict(ok, d) == "PASS" for _c, ok, d in res)
+    nc = (f", {len(not_counted)} NOT COUNTED ({' '.join(not_counted)}: a timing over its bound beside other work "
+          f"or Windows' servicing; rerun alone)" if not_counted else "")
     # every criterion's whole detail (the log and progress page shorten them)
     (ROOT / "build" / f"phase{phase}.json").write_text(
         json.dumps({"phase": phase, "date": date.today().isoformat(), "game_repo": str(recomp_root()),
-                    "criteria": [{"id": c, "pass": ok, "detail": d} for c, ok, d in res]}, indent=1), encoding="utf-8")
+                    "criteria": [{"id": c, "pass": ok, "verdict": verdict(ok, d), "detail": d} for c, ok, d in res]},
+                   indent=1), encoding="utf-8")
     if args.json:
-        print(json.dumps([{"id": c, "pass": ok, "detail": d} for c, ok, d in res], indent=1))
+        print(json.dumps([{"id": c, "pass": ok, "verdict": verdict(ok, d), "detail": d} for c, ok, d in res], indent=1))
     else:
         for c, ok, d in res:
-            print(f"{'PASS' if ok else 'FAIL'}  {c:3} {d}")
-        print(f"\n{passed}/{len(res)} criteria pass" + (" -- PHASE COMPLETE" if passed == len(res) else ""))
+            print(f"{verdict(ok, d)}  {c:3} {d}")
+        print(f"\n{passed}/{len(res)} criteria pass{nc}" + (" -- PHASE COMPLETE" if passed == len(res) else ""))
     draft = " --draft" if args.draft and phase in (4, 5) else ""
     # the ledger (tools/ledger.py): what was measured at which commits of both repos, so a new
     # session or a release can tell whether this result still applies
@@ -2744,8 +2798,9 @@ def main() -> int:
     game = recomp_root() if phase != 3 else None
     failing = [c for c, ok, _d in res if not ok]
     ledger.note("phase", f"P{phase}", bool(res) and passed == len(res) and not draft,
-                f"{passed}/{len(res)} pass" + (f", failing {' '.join(failing)}" if failing else ""), game=game,
-                passed=passed, total=len(res), failing=failing, draft=bool(draft))
+                f"{passed}/{len(res)} pass" + (f", failing {' '.join(failing)}" if failing else "")
+                + (f", not counted {' '.join(not_counted)}" if not_counted else ""), game=game,
+                passed=passed, total=len(res), failing=failing, not_counted=not_counted, draft=bool(draft))
     st = ledger.state(game)
     dirty = (st.get("dirty") or []) + (st.get("game_dirty") or [])
     at = (f"Measured at `{(st.get('rev') or '?')[:10]}`"
@@ -2759,12 +2814,12 @@ def main() -> int:
           + (" Measured past an unapproved kickoff." if draft else ""), "",
           at, "",
           "| | ID | Status |", "|---|---|---|"]
-    md += [f"| {'✅' if ok else '❌'} | {c} | {' '.join(public(d).split()).replace('|', '/')} |" for c, ok, d in res]
-    md += ["", f"**{passed}/{len(res)} pass.**"]
+    md += [f"| {'❌' if not ok else '⚠️' if UNCOUNTED in d else '✅'} | {c} | {' '.join(public(d).split()).replace('|', '/')} |" for c, ok, d in res]
+    md += ["", f"**{passed}/{len(res)} pass{nc}.**"]
     out = ROOT / "docs" / "progress" / f"P{phase}.md"
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(md) + "\n", encoding="utf-8", newline="\n")
-    return 0 if passed == len(res) and res else 1
+    return 0 if passed == len(res) and res else 3 if res and not failing else 1
 
 
 if __name__ == "__main__":

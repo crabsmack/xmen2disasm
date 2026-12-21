@@ -209,6 +209,8 @@ def main() -> int:
     p.add_argument("functions", nargs="+")
     p.set_defaults(fn=cmd_decomp)
     a = ap.parse_args()
+    import priority   # tools/ is on sys.path: Ghidra's analysis at background priority
+    priority.lower_priority()
     if not (ROOT / "build" / "symbols.txt").exists():
         sys.exit("run `uv run tools/build.py` first")
     env()

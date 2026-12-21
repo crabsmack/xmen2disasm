@@ -18,8 +18,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import priority  # noqa: E402
+
+# every tool that imports this one (phase.py, cc.py, setup.py, progress.py, ...) and everything it starts
+# runs at background priority (tools/priority.py; XMEN2_PRIORITY=normal turns it off)
+priority.lower_priority()
+
 ROOT = Path(__file__).resolve().parent.parent
-TOOLS = ROOT / "build_tools" / ("Windows-x86" if sys.platform == "win32" else "Linux-x86_64")
+TOOLS =ROOT / "build_tools" / ("Windows-x86" if sys.platform == "win32" else "Linux-x86_64")
 ASW = TOOLS / ("asw.exe" if sys.platform == "win32" else "asl")
 P2BIN = TOOLS / ("p2bin.exe" if sys.platform == "win32" else "p2bin")
 ROM = ROOT / "xmen2.bin"

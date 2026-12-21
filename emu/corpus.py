@@ -25,6 +25,10 @@ import sys
 from pathlib import Path
 
 EMU = Path(__file__).resolve().parent
+sys.path.append(str(EMU.parent / "tools"))
+import priority  # noqa: E402
+
+priority.lower_priority()   # the corpus's emulator runs at background priority (tools/priority.py)
 TAS_FRAMES = 57465
 FUZZ_EVERY, FUZZ_LEN, FUZZ_SEEDS = 1800, 3600, (1, 2)
 

@@ -45,6 +45,9 @@ from pathlib import Path
 import capstone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import priority  # noqa: E402
+
+priority.lower_priority()   # background priority: the matcher's hours of compiles yield to the desktop
 import mpwobj  # noqa: E402
 from build import ROOT  # noqa: E402
 from m68k import load_rom  # noqa: E402

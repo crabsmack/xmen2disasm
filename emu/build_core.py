@@ -18,6 +18,10 @@ import sys
 from pathlib import Path
 
 EMU = Path(__file__).resolve().parent
+sys.path.append(str(EMU.parent / "tools"))
+import priority  # noqa: E402
+
+priority.lower_priority()   # the cores' compiles at background priority (tools/priority.py)
 BIN = EMU / "bin"
 BIZ_SRC = EMU / "_src" / "bizhawk-2.4"
 
