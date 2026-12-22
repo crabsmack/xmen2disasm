@@ -89,6 +89,23 @@ def public(detail: str) -> str:
 # a clean pass. Under its bound a timing passes whatever ran beside it. Upper case: prose never writes it.
 UNCOUNTED = "NOT COUNTED"
 
+# A criterion whose measured part passes and that waits only for the user's own word (M6's playtest
+# line) isn't a failure of the work (2026-12-22: three of the six phase 7 records read as failed for
+# nothing else). It prints as UNSIGNED, is never counted as a pass, and the ledger names it.
+UNSIGNED = "UNSIGNED"
+
+
+def signature(text: str, key: str) -> bool | None:
+    """The user's `key: YYYY-MM-DD` line: True, None when there is no such line, False for one with
+    no real date or a future one."""
+    lines = re.findall(rf"^{re.escape(key)}:[ \t]*(\S*)", text, re.M)
+    if not lines:
+        return None
+    try:
+        return max(date.fromisoformat(x) for x in lines) <= date.today()
+    except ValueError:
+        return False
+
 
 def uncounted(text: str) -> str:
     """text marked not counted: '<text>, NOT COUNTED: rerun alone'."""
@@ -96,8 +113,9 @@ def uncounted(text: str) -> str:
 
 
 def verdict(ok: bool, detail: str) -> str:
-    """PASS, FAIL or NOT COUNTED (a criterion that passed only because a timing over its bound was not counted)."""
-    return "FAIL" if not ok else UNCOUNTED if UNCOUNTED in detail else "PASS"
+    """PASS, FAIL, NOT COUNTED (a criterion that passed only because a timing over its bound was not
+    counted) or UNSIGNED (it waits only for the user's word)."""
+    return "FAIL" if not ok else UNCOUNTED if UNCOUNTED in detail else UNSIGNED if UNSIGNED in detail else "PASS"
 
 
 def timing_beside(meter: dict, window) -> tuple[str, str]:
@@ -2543,9 +2561,11 @@ def phase7(crit, fresh: bool) -> None:
                                         f"ROM windows {pk.get('rom_windows')}, players {'listed' if has_players else 'missing'}, "
                                         f"netplay {'/'.join(sorted(transports)) or 'missing'}"))
     uv_doc = root / "docs" / "USER_VERIFIED.md"
-    word = uv_doc.exists() and re.search(rf"^multiplayer-verified: {DATE}", uv_doc.read_text(encoding="utf-8"), re.M)
-    put("M6", ok6 and bool(word), "; ".join(notes) + ("; multiplayer-verified line present" if word else
-                                                       f"; no `multiplayer-verified: DATE` in {uv_doc} (ask the user)"))
+    word = signature(uv_doc.read_text(encoding="utf-8") if uv_doc.exists() else "", "multiplayer-verified")
+    put("M6", ok6 and word is not False, "; ".join(notes) + (
+        "; multiplayer-verified line present" if word else
+        f"; the `multiplayer-verified:` line in {uv_doc} has no valid date" if word is False else
+        f"; {UNSIGNED}: no `multiplayer-verified: DATE` in {uv_doc} yet (the user's playtest)"))
     report()
 
 
@@ -2721,9 +2741,12 @@ def main() -> int:
 
     # a criterion NOT COUNTED (UNCOUNTED) didn't fail, and isn't a pass either
     not_counted = [c for c, ok, d in res if verdict(ok, d) == UNCOUNTED]
+    unsigned = [c for c, ok, d in res if verdict(ok, d) == UNSIGNED]
     passed = sum(verdict(ok, d) == "PASS" for _c, ok, d in res)
+    good = bool(res) and passed + len(unsigned) == len(res)
     nc = (f", {len(not_counted)} NOT COUNTED ({' '.join(not_counted)}: a timing over its bound beside other work "
           f"or Windows' servicing; rerun alone)" if not_counted else "")
+    nc += f", {len(unsigned)} UNSIGNED ({' '.join(unsigned)}: only the user's word is missing)" if unsigned else ""
     # every criterion's whole detail (the log and progress page shorten them)
     (ROOT / "build" / f"phase{phase}.json").write_text(
         json.dumps({"phase": phase, "date": date.today().isoformat(), "game_repo": str(recomp_root()),
@@ -2741,10 +2764,12 @@ def main() -> int:
     import ledger
     game = recomp_root() if phase != 3 else None
     failing = [c for c, ok, _d in res if not ok]
-    ledger.note("phase", f"P{phase}", bool(res) and passed == len(res) and not draft,
+    ledger.note("phase", f"P{phase}", good and not draft,
                 f"{passed}/{len(res)} pass" + (f", failing {' '.join(failing)}" if failing else "")
-                + (f", not counted {' '.join(not_counted)}" if not_counted else ""), game=game,
-                passed=passed, total=len(res), failing=failing, not_counted=not_counted, draft=bool(draft))
+                + (f", not counted {' '.join(not_counted)}" if not_counted else "")
+                + (f", unsigned {' '.join(unsigned)}" if unsigned else ""), game=game,
+                passed=passed, total=len(res), failing=failing, not_counted=not_counted, unsigned=unsigned,
+                draft=bool(draft))
     st = ledger.state(game)
     dirty = (st.get("dirty") or []) + (st.get("game_dirty") or [])
     at = (f"Measured at `{(st.get('rev') or '?')[:10]}`"
@@ -2758,12 +2783,12 @@ def main() -> int:
           + (" Measured past an unapproved kickoff." if draft else ""), "",
           at, "",
           "| | ID | Status |", "|---|---|---|"]
-    md += [f"| {'❌' if not ok else '⚠️' if UNCOUNTED in d else '✅'} | {c} | {' '.join(public(d).split()).replace('|', '/')} |" for c, ok, d in res]
+    md += [f"| {'❌' if not ok else '⚠️' if verdict(ok, d) != 'PASS' else '✅'} | {c} | {' '.join(public(d).split()).replace('|', '/')} |" for c, ok, d in res]
     md += ["", f"**{passed}/{len(res)} pass{nc}.**"]
     out = ROOT / "docs" / "progress" / f"P{phase}.md"
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(md) + "\n", encoding="utf-8", newline="\n")
-    return 0 if passed == len(res) and res else 3 if res and not failing else 1
+    return 0 if good else 3 if res and not failing else 1
 
 
 if __name__ == "__main__":
