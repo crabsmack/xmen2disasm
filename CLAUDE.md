@@ -188,7 +188,8 @@ The user's rules for every project's long suites, applied here:
   `xmen2check.py build`), so a rebuild in another clone or directory of the same sources reuses
   every result.
 - **One machine pool.** Each `pmap` job holds a machine-wide slot (`tools/slots.py`, shared with
-  the other suites on this machine); a phase 7 netplay session holds one per seat, taken as a group
+  the other suites on this machine) and first waits until RAM, promised memory and CPU have room for it
+  (`tools/room.py`; `python tools/room.py status`), so never lower `PHASE_JOBS` for memory; a phase 7 netplay session holds one per seat, taken as a group
   (`slot(n=seats)`), so two sessions never each hold half of what they need. E4's render p99 and M3's late frames are measured with the machine's load
   (`tools/load.py`) and Windows' servicing in their window (`tools/servicing.py`, 2026-12-21: update
   and Store installs, Defender scans, shadow copies, driver installs). A miss while other work used

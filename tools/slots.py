@@ -25,7 +25,10 @@ DKIT_SLOTS=N sets the count; DKIT_SLOTS=0 turns slots off (no waiting, no files)
 (HELD_ENV) in a runner's environment: the process that started it holds its slot (set it only on
 the runner itself, never on a tool that starts pools of runners).
 
-Hooks set by "module:attribute" (each unset by default, so nothing changes; a hook that fails to
+Before a slot is taken the machine must have room for the run: tools/room.py, on by default (DKIT_ROOM=0 turns it
+off). DKIT_SLOT_ADMIT, when set, is a further condition, asked first.
+
+Hooks set by "module:attribute" (each unset by default; a hook that fails to
 import or raises admits, logged: never a new failure mode):
 - DKIT_SLOT_ADMIT: admit(n, footprint_gb) -> (ok, why), asked before any slot is taken; while it
   says no the slot waits (polled every DKIT_SLOT_ADMIT_POLL_S, 5 s; one log line per reason, not per
@@ -71,6 +74,7 @@ DIR_ENV = "DKIT_SLOTS_DIR"
 QUIET_LOOKS = 5
 _lock = threading.Lock()
 _here = {"held": 0, "waited_log": 0.0}
+_tls = threading.local()
 _count_cache: list[int] = []
 
 
@@ -168,6 +172,11 @@ def held_here() -> int:
         return _here["held"]
 
 
+def held_by_thread() -> bool:
+    """True when this thread is inside a slot (room.hold: its work was admitted with it)."""
+    return getattr(_tls, "n", 0) > 0
+
+
 def parent_holds() -> bool:
     """True when the process that started this one took this process's slot already (HELD_ENV)."""
     return os.environ.get(HELD_ENV, "") == "1"
@@ -181,6 +190,18 @@ def _hook(env: str):
     import importlib
     mod, _, attr = spec.partition(":")
     return getattr(importlib.import_module(mod), attr)
+
+
+def _room():
+    """room.py beside this file (the package's, or a copy's), or None when it is missing or turned off."""
+    try:
+        if __package__:
+            from . import room
+        else:
+            import room
+        return room if room.on() else None
+    except ImportError:
+        return None
 
 
 def _mark(what: str):
@@ -392,6 +413,9 @@ class slot:
         self.log, self.poll_s, self.want, self.gb, self.kind = log, poll_s, max(1, n), gb, kind
         self.files: list = []
         self.quiet_waited = 0.0
+        self.commit: float | None = None      # the run's promised memory, where measured (size())
+        self.req = None                       # what room.py admitted
+        self.counted = False
         self.mark = _mark("a machine slot")
 
     def size(self, want: int) -> tuple[float, str]:
@@ -400,12 +424,20 @@ class slot:
         if self.gb is not None:
             return self.gb, "given"
         guess = float(os.environ.get(GB_ENV, "1.5"))
+        self.commit = None
         if self.kind:
             try:
                 sizer = _hook(SIZER_ENV)
                 if sizer is not None:
                     r = sizer(self.kind, want, guess)
+                    self.commit = float(r[3]) if len(r) > 3 and r[3] else None
                     return float(r[0]), f"{self.kind}: {r[1]}"
+                room = _room()
+                if room is not None:
+                    gb, self.commit, why = room.size(self.kind, want, guess)
+                    if "guessed" not in why:
+                        return gb, why
+                    self.commit = None
             except Exception:   # noqa: BLE001 (a sizer missing or failing: the guess, named as one)
                 pass
         return guess * want, f"{guess:g} GB x {want} guessed ({GB_ENV})"
@@ -443,6 +475,43 @@ class slot:
             said = key
             time.sleep(float(os.environ.get("DKIT_SLOT_ADMIT_POLL_S", "5")))
 
+    def _admit_room(self, want: int) -> None:
+        """Wait until the machine has room (room.py: RAM, promised memory, CPU, who goes first). Any failure admits."""
+        room = _room()
+        if room is None:
+            return
+        try:
+            gb, gwhy = self.size(want)
+            req = room.Ask(gb, self.commit, self.kind or Path(sys.argv[0] or "?").name)
+        except Exception:   # noqa: BLE001 (never a new failure mode)
+            return
+        said = ""
+        try:
+            while True:
+                try:
+                    if said:   # a sibling that finished meanwhile may have measured this kind
+                        gb, gwhy = self.size(want)
+                        req.ram, req.commit = gb, self.commit if self.commit is not None else gb * room.COMMIT_PER_RAM
+                    ok, why = req.ask(held_anywhere())
+                except Exception as e:   # noqa: BLE001
+                    ok, why = True, f"room check failed ({type(e).__name__}): admitted"
+                if ok:
+                    self.req = req
+                    if said and self.log:
+                        self.log(f"  (machine room: admitted: {why})")
+                    return
+                self._waiting()
+                key = re.sub(r"[\d.]+", "#", why)
+                if self.log and key != said:
+                    self.log(f"  (machine room: {why}; waiting; the run's size {gwhy})")
+                said = key
+                time.sleep(float(os.environ.get("DKIT_SLOT_ADMIT_POLL_S", "5")))
+        finally:
+            try:
+                req.end()
+            except Exception:   # noqa: BLE001
+                pass
+
     def _wait(self, t0: float, n: int, logged: bool, what: str) -> bool:
         self._waiting()
         if self.log and not logged and what:
@@ -462,7 +531,10 @@ class slot:
         if n <= 0 or parent_holds():
             return self
         try:
-            return self._enter(n)
+            self._enter(n)
+            _tls.n = getattr(_tls, "n", 0) + 1
+            self.counted = True
+            return self
         finally:
             if self.mark is not None:
                 self.mark.end()
@@ -472,6 +544,7 @@ class slot:
         d.mkdir(parents=True, exist_ok=True)
         want = min(self.want, n)
         self._admit(want)
+        self._admit_room(want)
         t0 = time.monotonic()
         gate = None
         logged = False
@@ -532,6 +605,12 @@ class slot:
 
     def __exit__(self, *exc) -> None:
         self._release()
+        if self.counted:
+            _tls.n = max(0, getattr(_tls, "n", 0) - 1)
+            self.counted = False
+        if self.req is not None:
+            self.req.done()
+            self.req = None
 
 
 def held_anywhere() -> int:
