@@ -4,6 +4,7 @@
     uv run tools/phase.py 2 --fresh    # ignore cached trace results
     uv run tools/phase.py 2 --json
     uv run tools/phase.py 5 --draft    # measure past an unapproved kickoff (D0/P0); never exits 0
+    uv run tools/phase.py timing       # the strict timings, alone on the machine (below)
     uv run tools/phase.py 1            # = tools/progress.py
     uv run tools/phase.py status       # last recorded result of every phase
 
@@ -13,6 +14,11 @@ autonomous loop's next job. Exit 3 when none fails but a timing over its bound w
 nor a fail, rerun the phase alone. Criteria live in docs/phases/PN-*.md; this file is their
 measurement. Never weaken a check here to make it pass: changing a criterion needs the
 user's approval, recorded in the phase doc.
+
+`timing` (2026-12-22, the user's ruling: long timing runs when needed, not in every gate) holds the
+machine's quiet lease, plays the TAS at 144 Hz and one two-seat session alone, judges them by the
+strict bounds and keeps them as this machine's baseline; the phases' own timings are then a smoke
+against that baseline. Run it when pacing or render code changed and before a public release.
 
 Phases 2 and 4-7 run contract commands in the game repo ($XMEN2_RECOMP, default
 XMen2Recomp next to the main checkout; contract in docs/phases/P2-recomp.md) and
@@ -37,6 +43,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
+if sys.argv[1:2] == ["timing"]:
+    os.environ["XMEN2_PRIORITY"] = "normal"   # a timing must not yield to the user's own work (tools/priority.py)
 import build
 import priority
 
@@ -251,12 +259,33 @@ def export_input(run: str, out_dir: Path) -> tuple[Path | None, str]:
 
 
 # The corpus runs are independent traces (own output and runner directories): this many at once,
-# $PHASE_JOBS or the cores less two (the machine stays usable). Each waits for a machine slot and for
+# as measured on this machine (the game repo's tools/capacity.py, 2026-12-22: its best throughput was
+# at 24 of 32 threads, and all 32 were 13% slower), $PHASE_JOBS over it. Each waits for a machine slot and for
 # room (tools/slots.py, tools/room.py: RAM, promised memory, CPU), so never lower PHASE_JOBS for memory: a fixed low
 # value once slowed every stage 2.4x.
-JOBS = int(os.environ.get("PHASE_JOBS") or max(1, (os.cpu_count() or 2) - 2))
-# one job: its Python checker and its runners (2026-10-24: 24 stepped-gen runners take 1.6 GB, 24 native 0.7 GB)
-JOB_GB = 0.3
+def _capacity():
+    """The game repo's tools/capacity.py, or None (a checkout from before it)."""
+    p = recomp_root() / "tools" / "capacity.py"
+    if not p.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("capacity", p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+CAPACITY = _capacity()
+JOBS, JOBS_FROM = (CAPACITY.jobs() if CAPACITY else
+                   (int(os.environ.get("PHASE_JOBS") or max(1, (os.cpu_count() or 2) - 2)),
+                    "no tools/capacity.py in the game repo"))
+CHECKER_GB = 0.1   # a job's Python side, beside its runner
+
+
+def job_gb(kind: str = "trace") -> float:
+    """What one job asks room for: its Python checker and its runner, at the runners' measured peak (0.3 GB
+    unmeasured; 2026-10-24: 24 stepped-gen runners took 1.6 GB, 24 native 0.7 GB)."""
+    return CHECKER_GB + CAPACITY.need(kind)[0] if CAPACITY else 0.3
 
 
 def run_frames(run: str) -> int:
@@ -284,7 +313,7 @@ def slotted(fn):
         try:
             if nested:
                 return fn(item)
-            with slots.slot(gb=JOB_GB, log=lambda m: print(m, flush=True)):
+            with slots.slot(gb=job_gb(), log=lambda m: print(m, flush=True)):
                 return fn(item)
         finally:
             _IN_JOB.on = False
@@ -1432,20 +1461,40 @@ def phase5(crit, fresh: bool, draft: bool = False) -> None:
 # --- phase 6: enhancements ---------------------------------------------------------------
 
 P6_IDS = [f"E{i}" for i in range(7)]
-P6_OPTIONS = ("full_rate_2p", "high_fps", "widescreen", "widescreen_gameplay")   # the last: R8 (2026-10-22)
-P6_ALL_OFF = "full_rate_2p=0,high_fps=0,widescreen=0,widescreen_gameplay=0"
+P6_OPTIONS = ("full_rate_2p", "high_fps", "widescreen")
+P6_WS_GAMEPLAY = "16:9-gameplay"   # R8's second mode: a value of widescreen (to 2026-12-22 widescreen_gameplay=1)
+P6_ALL_OFF = "full_rate_2p=0,high_fps=0,widescreen=0"
 P6_AUTO = ("high_fps", "widescreen",   # default auto (the user, 2026-10-30): the display's; no window: off
            "full_rate_2p")              # (the user, 2026-12-21): on when played; no window: off
-E5_MODES = (("presentation", "widescreen=16:9"), ("gameplay", "widescreen=16:9,widescreen_gameplay=1"))   # R8
+E5_MODES = (("presentation", "widescreen=16:9"), ("gameplay", f"widescreen={P6_WS_GAMEPLAY}"))   # R8
 E4_RATES = (120, 144)
 E4_PROBES = 10                 # latency probes over the TAS's gameplay frames
 E4_PROBE_FRAMES = 40           # a probe's flip must change the 60 Hz picture within these frames
-E4_RENDER_P99_US = 6900        # one 144 Hz frame
+E4_RENDER_P99_US = 6900        # one 144 Hz frame: `phase.py timing`'s bound, and E4's with no baseline
+SMOKE_X = 3.0                  # E4's smoke: the render p99 at most this times the machine's own (timing_baseline)
+# a change here is what `phase.py timing` measures (E4 says when one came after the baseline)
+PACING_FILES = ("platform/native/present.cpp", "platform/native/machine.cpp", "platform/native/widescreen.cpp",
+                "platform/native/players.cpp", "platform/native/main.cpp", "platform/native/host_sdl.cpp",
+                "platform/native/shader.cpp", "platform/native/netplay.cpp", "segagenesisrecomp")
 E4_MATCHED = 0.95              # interpolated share of the non-HUD sprites
 E4_CTL_FRAMES = 6000           # the --sat-selftest negative control's TAS frames (pres_check, sat_bad)
 # the latency search's runs start from TAS state files this far apart (xmen2check.py trace
 # --save-states / --load-states); PHASE_E4_STATES=0: every one from power-on (the control)
 E4_STATE_EVERY = 600 if os.environ.get("PHASE_E4_STATES", "1") != "0" else 0
+
+
+def timing_baseline() -> tuple[dict, str]:
+    """(this machine's last good `phase.py timing`, or {}; what to say of it)."""
+    b = CAPACITY.known("timing") if CAPACITY else {}
+    if not b.get("render_us_p99"):
+        return {}, "no timing baseline on this machine: `phase.py timing`"
+    root, rev = recomp_root(), str(b.get("game_rev") or "")
+    said = f"baseline {b['render_us_p99']} us at {rev[:9]}"
+    known = bool(rev) and bool(git(root, "rev-parse", "--verify", "--quiet", rev + "^{commit}"))
+    since = git(root, "diff", "--name-only", rev, "--", *PACING_FILES).splitlines() if known else []
+    if since or not known:
+        said += (f"; timing due: {Path(since[0]).name} changed since" if since else "; timing due: its commit isn't here")
+    return b, said
 
 
 def read_rows(p: Path) -> list[dict[str, str]]:
@@ -1717,6 +1766,8 @@ def phase6(crit, fresh: bool) -> None:
                  if (opts.get(k) or {}).get("default") not in (("0", "auto") if k in P6_AUTO else ("0",))]
         set_to = {k: next((v for v in (opts.get(k) or {}).get("values") or []
                            if v != (opts.get(k) or {}).get("default")), None) for k in P6_OPTIONS}
+        if P6_WS_GAMEPLAY not in ((opts.get("widescreen") or {}).get("values") or []):
+            wrong.append(f"widescreen has no value {P6_WS_GAMEPLAY}")
         read = o.get("from_settings") or {}
         unread = [k for k in P6_OPTIONS if set_to[k] is None or str(read.get(k)) != str(set_to[k])]
         a, b = native("tas", "--fb"), native("tas", "--fb", "--options", P6_ALL_OFF)
@@ -1816,16 +1867,19 @@ def phase6(crit, fresh: bool) -> None:
             odd = uneven(p_on, 144)
             # a timing over its bound while other work used the machine (the user, 2026-12-01) or while
             # Windows serviced it (2026-12-21) is not counted (UNCOUNTED): reported, not failed
-            p99_beside = (timing_beside(e4_meter.result, e4_window) if p99 is not None and p99 >= E4_RENDER_P99_US
+            # a smoke (2026-12-22): against this machine's own baseline; the strict timing is `phase.py timing`
+            base, base_said = timing_baseline()
+            p99_max = min(E4_RENDER_P99_US, round(SMOKE_X * base["render_us_p99"])) if base else E4_RENDER_P99_US
+            p99_beside = (timing_beside(e4_meter.result, e4_window) if p99 is not None and p99 >= p99_max
                           else ("", ""))
             ok4 &= (wrong_fb is None and late is None and odd is None and share >= E4_MATCHED and p99 is not None
-                    and (p99 < E4_RENDER_P99_US or bool(p99_beside[0])))
+                    and (p99 < p99_max or bool(p99_beside[0])))
             notes.append(("TAS whole frames equal P7's" if wrong_fb is None else f"TAS whole frame of sync {wrong_fb} differs from --fb")
                          + ("; on time" if late is None else f"; whole frame of sync {late} not at the 60 Hz time")
                          + ("; frames even" if odd is None else f"; TAS at 144 Hz, frames not even ({odd})")
                          + f"; {share:.1%} of sprites interpolated (need {E4_MATCHED:.0%}); "
-                         + (uncounted(f"render p99 {p99} us (< {E4_RENDER_P99_US}){p99_beside[1]}") if p99_beside[0]
-                            else f"render p99 {p99} us (< {E4_RENDER_P99_US})"))
+                         + (uncounted(f"render p99 {p99} us (smoke < {p99_max}; {base_said}){p99_beside[1]}") if p99_beside[0]
+                            else f"render p99 {p99} us (smoke < {p99_max}; {base_said})"))
             # what the share above can't see (it counts planned moves): the renderer's sprite table at
             # every render, the frames in between against the presentation reference, and the negative
             # control, the bug of 2026-10-24 (--sat-selftest), which both must catch
@@ -1920,7 +1974,7 @@ def phase6(crit, fresh: bool) -> None:
         # E5: widescreen on every run, in both of R8's modes: the wide columns, sprites, HUD, the
         # screens list; presentation only, the game's state as with widescreen off, and no bar
         # the render camera should have avoided
-        say(f"E5: widescreen=16:9, presentation only and with widescreen_gameplay=1, on {len(runs)} runs")
+        say(f"E5: widescreen=16:9 (presentation only) and {P6_WS_GAMEPLAY}, on {len(runs)} runs")
         screens_toml = load_toml(recomp_root() / "game" / "widescreen_screens.toml")
         listed = {k: v for k, v in (screens_toml or {}).items() if isinstance(v, dict)}
 
@@ -2006,7 +2060,7 @@ LINKS = {"clean": "latency=0,jitter=0,loss=0,seed=7",
          "bad": "latency=120,jitter=40,loss=10,seed=7"}
 M3_SEALED = "full_rate_2p=1,widescreen=16:9,lives=inf"   # the host's game options (R10)
 M3_SEAT_OWN = "high_fps=144,widescreen=0"                 # seat 1's own command line
-M3_GAMEPLAY = ",widescreen_gameplay=1"                    # R12: with it the host's 16:9 view is sealed too
+M3_SEALED_GP = M3_SEALED.replace("16:9", P6_WS_GAMEPLAY)  # R12: with it the host's 16:9 view is sealed too
 M3_F10 = "1:600"                                          # R12: seat 1 presses F10 (its own view, from the next screen)
 M3_LATE = 0.01            # late frames under `mid`, of a seat's frames
 # M5's sessions run the game options a played game has by default (approved by the user 2026-12-21):
@@ -2018,8 +2072,8 @@ M5_HOST = "players=4," + M5_PLAYED
 # seats late that are on time alone (2026-10-22, w-clone: 38/3510 in the plan, 1-24/3512 alone). With
 # the WSL build made before the sessions (2026-10-26), 8 at once (M5: 33 seats) left every `mid` seat
 # as late as 4 at once did (at most 0.41% and 0.34%, of 1%): M3 430 -> 206 s, M5 187 -> 141 s
-# (since 2026-12-07 also bounded by the machine's slots: a session holds one per seat, as a group, so
-# an idle machine runs slots/2 two-seat or slots/4 four-seat sessions at once; DKIT_SLOTS=0 lifts that)
+# That 8 is the measured bound. The machine's slots hold it lower on a smaller one: a session takes one
+# per seat, as a group (tools/slots.py), so slots/2 two-seat or slots/4 four-seat ones run at once.
 SESSION_JOBS = int(os.environ.get("PHASE_SESSION_JOBS") or 8)
 LINK_COST = {"clean": 1.0, "mid": 1.03, "bad": 1.45}   # a session's wall time per frame, by link (2026-10-26)
 M4_IN_PLAY = 0.50         # each player's in-play share of the gameplay frames
@@ -2274,7 +2328,7 @@ def phase7(crit, fresh: bool) -> None:
             # holding a slot may wait for itself)
             import slots
             nested = getattr(_IN_JOB, "on", False) or getattr(_IN_JOB, "urgent", False)
-            with (contextlib.nullcontext() if nested else slots.slot(n=seats, gb=JOB_GB, log=lambda m: print(m, flush=True))):
+            with (contextlib.nullcontext() if nested else slots.slot(n=seats, gb=job_gb("netplay"), log=lambda m: print(m, flush=True))):
                 data, err = contract(*args, timeout=3600)
             if data is not None and rev:
                 with tr.lock:
@@ -2339,7 +2393,7 @@ def phase7(crit, fresh: bool) -> None:
         plan3.append(("om-sealed", ("om-sealed", 2, om_in, "mid"),
                       {"host_opts": M3_SEALED, "extra": ("--seat-options", f"1:{M3_SEAT_OWN}")}))
         plan3.append(("om-sealed-gp", ("om-sealed-gp", 2, om_in, "mid"),
-                      {"host_opts": M3_SEALED + M3_GAMEPLAY, "extra": ("--seat-options", f"1:{M3_SEAT_OWN}")}))
+                      {"host_opts": M3_SEALED_GP, "extra": ("--seat-options", f"1:{M3_SEAT_OWN}")}))
         plan3.append(("om-f10", ("om-f10", 2, om_in, "bad"),
                       {"host_opts": "widescreen=16:9", "extra": ("--seat-f10", M3_F10)}))
         plan3.append(("om-linux", ("om-linux", 2, om_in, "mid"), {"extra": ("--linux-seats", "1"), "cache": False}))
@@ -2359,10 +2413,10 @@ def phase7(crit, fresh: bool) -> None:
                 if not s.get("frames") or (s.get("late_frames") or 0) > M3_LATE * s["frames"]]
         seal_bad = []
         # R10, R12: the host's game options on every seat; high_fps each seat's own, and the 16:9 view
-        # too unless widescreen_gameplay=1: om-sealed's seat 1 keeps its 4:3, om-f10's seat 1 starts in
+        # too unless it is 16:9-gameplay: om-sealed's seat 1 keeps its 4:3, om-f10's seat 1 starts in
         # its own 4:3 (the default) and its F10 turns 16:9 on (om-sealed shows the host's isn't taken)
         for name, host, ws_own in (("om-sealed", M3_SEALED, ("16:9", "0")),
-                                   ("om-sealed-gp", M3_SEALED + M3_GAMEPLAY, ("16:9", "16:9")),
+                                   ("om-sealed-gp", M3_SEALED_GP, (P6_WS_GAMEPLAY, P6_WS_GAMEPLAY)),
                                    ("om-f10", "widescreen=16:9", ("16:9", "16:9"))):
             sealed = dict(out3).get(name) or {}
             if "seats" not in sealed:
@@ -2689,9 +2743,71 @@ def phase_lock():
             time.sleep(5)
 
 
+def timing() -> int:
+    """The strict timings, each alone on a quiet machine (`phase.py timing`, the module doc): the TAS's
+    render p99 at 144 Hz under E4_RENDER_P99_US, and a two-seat session under `mid` with at most M3_LATE
+    of each seat's frames late. A pass becomes this machine's baseline (capacity.json). Exit 0 pass,
+    1 fail, 2 not ready, 3 not counted (other work or Windows' servicing beside a miss)."""
+    import ledger
+    import load
+    import servicing
+    import slots
+    _lock = phase_lock()   # noqa: F841  (held until the process ends)
+    why = not_ready(6) or ("" if CAPACITY else "the game repo has no tools/capacity.py to keep the baseline")
+    if not why and not runner_exe("XMen2Native").is_file():
+        why = "no XMen2Native: build it first (xmen2check.py build)"
+    if why:
+        print(f"not ready to measure: {why}; nothing recorded")
+        return 2
+    root, tr = recomp_root(), Traces(False)
+    bad1, refs, _low = d1_refs(tr, ["tas"], rev=content_rev("XMen2Recomp"))
+    tas_in, err = export_input("tas", tr.out_dir)
+    om_in, err2 = export_input(TWO_PLAYER_RUN, tr.out_dir)
+    if "tas" not in refs or tas_in is None or om_in is None:
+        print(f"not ready to measure: {(bad1 or [err or err2])[0][:300]}; nothing recorded")
+        return 2
+    out = tr.out_dir / "timing"
+    notes, missed, beside = [], [], ""
+    with slots.quiet("phase.py timing", log=lambda m: print(m, flush=True)):
+        # (each contract's runners are this tree's: the quiet token lets them take slots, and the
+        # meter counts what this process holds as its own)
+        with slots.slot(), load.Meter() as m1, servicing.Window() as w1:
+            t, err = contract("trace", "--run", "tas", "--input", str(tas_in), "--mode", "native", "--replay",
+                              str(refs["tas"].parent), "--options", "high_fps=144", "--present-log", "--out", str(out / "tas"))
+        p99 = (((t or {}).get("enhance") or {}).get("present") or {}).get("render_us_p99")
+        if p99 is None:
+            print(f"FAIL  the TAS at 144 Hz: {err or 'no render_us_p99'}")
+            return 1
+        notes.append(f"render p99 {p99} us (< {E4_RENDER_P99_US})")
+        if p99 >= E4_RENDER_P99_US:
+            missed.append("render p99")
+            beside = beside or timing_beside(m1.result, w1)[1]
+        with slots.slot(n=2), load.Meter() as m2, servicing.Window() as w2:
+            s, err = contract("netplay", "--seats", "2", "--input", str(om_in), *SESSION, "--link", LINKS["mid"],
+                              "--transport", "lan", "--out", str(out / "om-mid"), timeout=3600)
+        seats = (s or {}).get("seats") or []
+        if len(seats) != 2 or any(x.get("exit") != 0 or not x.get("frames") for x in seats):
+            print(f"FAIL  the two-seat session: {err or [x.get('exit') for x in seats]}")
+            return 1
+        late = max((x.get("late_frames") or 0) / x["frames"] for x in seats)
+        notes.append(f"late frames {late:.2%} (<= {M3_LATE:.0%})")
+        if late > M3_LATE:
+            missed.append("late frames")
+            beside = beside or timing_beside(m2.result, w2)[1]
+    ok = not missed
+    summary = "; ".join(notes) + (f"; over: {', '.join(missed)}{beside}" if missed else "")
+    st = ledger.state(root)
+    if ok:
+        CAPACITY.note("timing", {"render_us_p99": p99, "late": round(late, 5), "game_rev": st.get("game_rev"),
+                                 "dirty": bool(st.get("game_dirty"))})
+    ledger.note("timing", "timing", ok, summary, game=root)
+    print(f"{'PASS' if ok else UNCOUNTED if beside else 'FAIL'}  {summary}" + ("; kept as this machine's baseline" if ok else ""))
+    return 0 if ok else 3 if beside else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", help="1-7, 'status', or 'accept-presentation' (the last measured port-only "
+    ap.add_argument("phase", help="1-7, 'status', 'timing' (the strict timings, alone), or 'accept-presentation' (the last measured port-only "
                                   "pictures become the game repo's reference: pres_check)")
     ap.add_argument("--fresh", action="store_true", help="ignore cached trace results")
     ap.add_argument("--json", action="store_true")
@@ -2703,14 +2819,16 @@ def main() -> int:
         return status()
     if args.phase == "accept-presentation":
         return accept_presentation(args.reason)
+    if args.phase == "timing":
+        return timing()
     phase = int(args.phase)
     if phase == 1:
         return subprocess.run([sys.executable, str(ROOT / "tools" / "progress.py"),
                                *(["--json"] if args.json else [])], cwd=ROOT).returncode
     if phase not in DOCS:
         ap.error("phase must be 1-7 or status")
-    print(f"jobs: {JOBS} ({'PHASE_JOBS' if os.environ.get('PHASE_JOBS') else 'cores less two'}); each waits for a slot "
-          f"and for room (tools/room.py status)", flush=True)
+    print(f"jobs: {JOBS} ({JOBS_FROM}); each waits for a slot and for {job_gb():.2f} GB of room (tools/room.py status)",
+          flush=True)
     res: list[Result] = []
 
     def crit(cid: str, ok: bool, detail: str) -> None:

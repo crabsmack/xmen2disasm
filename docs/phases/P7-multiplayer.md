@@ -163,8 +163,8 @@ the music), in full with their evidence in [P7-kickoff.md](P7-kickoff.md).
   "yes, do it. per player if we can").** After phase 6's R8 (`widescreen=16:9` presentation only by
   default), R10's "a later presentation-only 16:9 would be a local setting" applies: online,
   `widescreen` is each seat's own, like `high_fps`, and F10 works, changing that seat's view from
-  the next screen (a rollback keeps the seat's request). With the host's `widescreen_gameplay=1`
-  the view changes the game and stays the host's, sealed, and F10 is refused. For seats with
+  the next screen (a rollback keeps the seat's request). With the host's `widescreen=16:9-gameplay`
+  (to 2026-12-22 `widescreen_gameplay=1`) the view changes the game and stays the host's, sealed, and F10 is refused. For seats with
   different views to agree, the canonical digest leaves out the picture's state, the same state
   R8's `--game-rows` leaves out (Definitions); the netplay version became 2.
 - *Note (2026-10-24; the user asked for the voice contention fixed "as an option (default on)",
@@ -301,7 +301,7 @@ the session seed is 1):
   - each world's stage input (`players` 2) under `mid`;
   - `scenario-options-menu` under `mid` with the host's `--options
     full_rate_2p=1,widescreen=16:9,lives=inf` and seat 1's own `high_fps=144,widescreen=0`;
-  - the same with the host's `widescreen_gameplay=1` added (R12);
+  - the same with the host's `widescreen=16:9-gameplay` (R12);
   - `scenario-options-menu` under `bad` with the host's `widescreen=16:9` and seat 1 pressing F10
     before tick 600 (`netplay --seat-f10 1:600`, R12);
   - `scenario-options-menu` under `mid` with seat 1 on Linux.
@@ -311,7 +311,7 @@ the session seed is 1):
   `sync.csv` equals the offline rows; every seat's effective game options are the host's (R10)
   and its `high_fps` its own; its `widescreen` its own (the sealed-options session's seat 1: `0`,
   its command line; the F10 session's seat 1: `16:9`, its F10 from its own default 4:3), but the
-  host's with `widescreen_gameplay=1` (R12); the `mid` and `bad` sessions together
+  host's with `16:9-gameplay` (R12); the `mid` and `bad` sessions together
   have rollbacks > 0; under `mid`, `late_frames` ≤ 1% of `frames` on every seat.
 - **M4**: every stage input with `--options players=4` (and `players=3`), `--session 1`,
   `--scene N` for `scene<N>.input`. Each ends normally. With `players` 4: `in_play` of every player

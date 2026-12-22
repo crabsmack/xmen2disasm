@@ -37,6 +37,16 @@ than bars at the level edges). Ruled as R8 below. E2 lists the new setting, E5 i
 modes and checks in the presentation mode that the game's state is the 4:3 run's; the contract
 gains `--game-rows` and the `bars_unneeded` counter.
 
+**Changed 2026-12-22 (user, in the session: "apply all of the rulings", of a list naming both):**
+- **R8's second mode is a value, not a second option:** `widescreen=16:9-gameplay` (was
+  `widescreen=16:9,widescreen_gameplay=1`; the old name is still read). What it does is unchanged.
+- **Long timings run when needed, not in every gate.** `phase.py timing` holds the machine alone (the
+  quiet lease), plays the TAS at 144 Hz and one two-seat session, judges them by the bounds that stood in
+  E4 and M3 (render p99 < 6.9 ms, at most 1% late frames) and keeps the result as this machine's
+  baseline. It is run when pacing or render code changed and before a public release. E4's own p99 is a
+  smoke: under three times that baseline (never over 6.9 ms; 6.9 ms where nothing was measured), and it
+  names a pacing file changed since the baseline.
+
 **Changed 2026-10-30 (user, in the session: "do add that check"): E4's even frames.** A player
 reported stutter at `high_fps=120`. The frames in between were an absolute 120 Hz clock's ticks
 with each whole frame on top: 180 a second, bunched where the clock ran near a whole frame, which
@@ -152,9 +162,9 @@ Checked by `uv run tools/phase.py 6` (writes `docs/progress/P6.md`). Requires ph
     start of every level.)
   - The cost the user accepted: objects still appear and vanish at the original 320-px edges, now
     inside the margins.
-  - `widescreen_gameplay=1` (with `widescreen=16:9`) is R6 as built: objects activate across the
+  - `widescreen=16:9-gameplay` (to 2026-12-22 `widescreen_gameplay=1` with `widescreen=16:9`) is R6 as built: objects activate across the
     wide view and the camera keeps the wide view inside the level. Off by default.
-  - Online (phase 7 R10): `widescreen_gameplay` changes the game and is the host's. The 16:9 view
+  - Online (phase 7 R10): `16:9-gameplay` changes the game and is the host's. The 16:9 view
     stays the host's too for now: presentation only, it still changes the sprite table and the
     planes that the canonical digest compares, so a seat with another view would read as a desync.
     Making the view a local setting (R10's note) needs the digest to leave that state out
@@ -166,10 +176,10 @@ Checked by `uv run tools/phase.py 6` (writes `docs/progress/P6.md`). Requires ph
 |---|---|---|
 | E0 | Criteria approved | this file has a line `approved: YYYY-MM-DD` (user's word only) and the capitalised draft marker is gone from the title |
 | E1 | The original is kept | the release runner with every option off passes phase 5's measured criteria: `phase.py 5`'s P1-P7 and P9, on the phase-6 sources and runner (the corpus traces equal the reference at every sync point, P2's ledger, the object scan and link map, the TAS framebuffers, the Linux TAS) |
-| E2 | Options | `XMen2.exe --options --json` lists `full_rate_2p`, `high_fps`, `widescreen`, `widescreen_gameplay` (R8) (with their settings), each off by default (`high_fps` and `widescreen`: `auto`, off without a display; R1's 2026-10-30 note), read from the command line and the settings file. A run with each option given explicitly off has the same sync rows and framebuffers on the TAS as a run without options |
+| E2 | Options | `XMen2.exe --options --json` lists `full_rate_2p`, `high_fps`, `widescreen` (with their settings; `widescreen`'s include R8's `16:9-gameplay`), each off by default (`high_fps` and `widescreen`: `auto`, off without a display; R1's 2026-10-30 note), read from the command line and the settings file. A run with each option given explicitly off has the same sync rows and framebuffers on the TAS as a run without options |
 | E3 | Two-player full rate | with `full_rate_2p` on: every corpus run that never has two players alive has the same sync rows and framebuffers as with it off (the option touches only two-player play); on the TAS from the frame player 2 joins and on `scenario-two-player`, every logic frame is one displayed frame (no frame-tick wait), `g_TwoPlayerStep` stays 0, and every corpus input runs to its end with no fatal from the memory layer and no hang |
-| E4 | High frame rate | with `high_fps` at 120 and 144 Hz (a headless present clock): the sync rows of the whole corpus equal the reference (presentation only), and the frame shown at each logic instant has P7's hash. On the TAS's gameplay frames, at least 95% of the sprites outside the HUD are matched to an object and interpolated, and the 144 Hz render time is p99 < 6.9 ms on this machine. Latency (R4): on a scripted input change that shows on screen in each of 10 TAS scenes, the first displayed frame that shows its effect comes no later on the present clock than with `high_fps` off, and the whole logic frame is on screen at the same time as with it off. Every run's renders saw VRAM's sprite table (`enhance.sat_checks` > 0, `sat_cache_mismatch` 0); the TAS's present log at 144 Hz (every frame in between and its hash) equals the game repo's `docs/presentation_ref.json`; and the negative control (`--sat-selftest`, the 2026-10-24 bug, the TAS's first 6,000 frames) fails both (2026-11-19) A render p99 over its bound measured while other work used at least an eighth of the machine's CPUs is reported, not failed (the user, 2026-12-01: "when there's contention with other work, don't let timings block"; tools/load.py). *Later (2026-12-21, approved by the user):* so is a time over its bound measured while Windows was servicing the machine (its event logs in the stage's window: Windows Update and Store installs, Defender scans, shadow copies including VSS 8231, registry hive reorganizations, driver installs; tools/servicing.py); either is reported NOT COUNTED with what was beside it, neither a pass nor a fail (phase.py exits 3 when nothing else fails: rerun alone). Under its bound the time passes. |
-| E5 | Widescreen | in both of R8's modes (`widescreen=16:9`, presentation only, and with `widescreen_gameplay=1`): on every gameplay frame of the TAS input and each corpus input, the wide columns of planes A and B hold what the level's block map says (0 terrain-check errors), no sprite is lost to the 9-bit x range, the HUD is pinned to the screen edges, and each non-gameplay screen is as `game/widescreen_screens.toml` lists it (R5: wide with its wide columns drawn, or 4:3 centred with bars; each with its reason); every corpus input runs to its end with no fatal and no hang. Presentation only (R8): at every sync point of every corpus input the game's state equals the run with widescreen off (`--game-rows`), and no gameplay frame has a bar where the level shows 400 px or more (the render camera). Every run's renders saw VRAM's sprite table, and the TAS's whole frames in the presentation mode (`--fb`) equal `docs/presentation_ref.json` (2026-11-19) |
+| E4 | High frame rate | with `high_fps` at 120 and 144 Hz (a headless present clock): the sync rows of the whole corpus equal the reference (presentation only), and the frame shown at each logic instant has P7's hash. On the TAS's gameplay frames, at least 95% of the sprites outside the HUD are matched to an object and interpolated, and the 144 Hz render time's p99 passes the smoke against this machine's baseline (2026-12-22, above; the strict p99 < 6.9 ms is `phase.py timing`'s). Latency (R4): on a scripted input change that shows on screen in each of 10 TAS scenes, the first displayed frame that shows its effect comes no later on the present clock than with `high_fps` off, and the whole logic frame is on screen at the same time as with it off. Every run's renders saw VRAM's sprite table (`enhance.sat_checks` > 0, `sat_cache_mismatch` 0); the TAS's present log at 144 Hz (every frame in between and its hash) equals the game repo's `docs/presentation_ref.json`; and the negative control (`--sat-selftest`, the 2026-10-24 bug, the TAS's first 6,000 frames) fails both (2026-11-19) A render p99 over its bound measured while other work used at least an eighth of the machine's CPUs is reported, not failed (the user, 2026-12-01: "when there's contention with other work, don't let timings block"; tools/load.py). *Later (2026-12-21, approved by the user):* so is a time over its bound measured while Windows was servicing the machine (its event logs in the stage's window: Windows Update and Store installs, Defender scans, shadow copies including VSS 8231, registry hive reorganizations, driver installs; tools/servicing.py); either is reported NOT COUNTED with what was beside it, neither a pass nor a fail (phase.py exits 3 when nothing else fails: rerun alone). Under its bound the time passes. |
+| E5 | Widescreen | in both of R8's modes (`widescreen=16:9`, presentation only, and `widescreen=16:9-gameplay`): on every gameplay frame of the TAS input and each corpus input, the wide columns of planes A and B hold what the level's block map says (0 terrain-check errors), no sprite is lost to the 9-bit x range, the HUD is pinned to the screen edges, and each non-gameplay screen is as `game/widescreen_screens.toml` lists it (R5: wide with its wide columns drawn, or 4:3 centred with bars; each with its reason); every corpus input runs to its end with no fatal and no hang. Presentation only (R8): at every sync point of every corpus input the game's state equals the run with widescreen off (`--game-rows`), and no gameplay frame has a bar where the level shows 400 px or more (the render camera). Every run's renders saw VRAM's sprite table, and the TAS's whole frames in the presentation mode (`--fb`) equal `docs/presentation_ref.json` (2026-11-19) |
 | E6 | Release and playtest | `xmen2check.py package` (Windows and Linux) builds packages with the options and the same ROM-free check as P8/P9; and `docs/USER_VERIFIED.md` (XMen2Recomp) has `enhancements-verified: YYYY-MM-DD`, written only on the user's word after playing all three |
 
 ### Definitions (changing any of them needs the user's approval, recorded here)
@@ -211,8 +221,8 @@ the criteria that need it fail and name it.
 XMen2Native --options --json        # (the release runner, XMen2.exe in the package) prints, exits 0:
     # {"options": {"full_rate_2p": {"default": "0", "values": [...]},
     #              "high_fps":     {"default": "0", "values": [...]},     # 0 = off, else a rate in Hz
-    #              "widescreen":   {"default": "0", "values": [...]},     # 0 = off, "16:9"
-    #              "widescreen_gameplay": {"default": "0", "values": ["0", "1"]},   # R8: 1 = R6's mode
+    #              "widescreen":   {"default": "0", "values": [...]},     # 0 = off, "16:9",
+    #                                                                        # "16:9-gameplay" (R8: R6's mode)
     #              ...}}                                                    # more settings may follow
     # --options K=V,K=V on a played or traced run sets them; a settings file beside the runner
     # (`xmen2.ini`, [options] K=V) sets them too, the command line winning
@@ -263,10 +273,10 @@ How `phase.py 6` measures each criterion (corpus runs under P5's D1 replay input
 by the runner's hash as in phase 5):
 
 - **E1**: phase 5's measurement (`phase5()`), passing when P1-P7 and P9 pass.
-- **E2**: `options --json` lists the four settings with default `0` (`high_fps` and `widescreen`:
+- **E2**: `options --json` lists the three settings with default `0` (`high_fps` and `widescreen`:
   `0` or `auto`), `from_settings` equals what the settings file set (each option's first value
   other than its default), and the TAS with
-  `--options full_rate_2p=0,high_fps=0,widescreen=0,widescreen_gameplay=0 --fb`
+  `--options full_rate_2p=0,high_fps=0,widescreen=0 --fb`
   has the same rows and frame hashes as without options.
 - **E3**: every corpus run with `--fb`, with the option off and on. A run whose off trace has
   `two_player_frames` 0 must have the same rows and frame hashes both ways. Any other run must
@@ -279,13 +289,14 @@ by the runner's hash as in phase 5):
     (`t1 - t0`) rounded. The same for the TAS at 144 below.
   - On the TAS at 144: each whole frame's hash equals the `--fb` row it leads to, and each whole
     frame is at the same `t_us` as in the TAS's `--present-log` run with the option off;
-    `sprites_matched / sprites` ≥ 0.95; `render_us_p99` < 6900.
+    `sprites_matched / sprites` ≥ 0.95; `render_us_p99` under the smoke bound: 3 x the
+    baseline `phase.py timing` keeps, at most 6900.
   - Latency: 10 points spread evenly over the TAS's gameplay sync points; each probe is the
     first gameplay sync point N at or after one (before the next) where `--flip N` with the
     option off changes the picture within 40 frames (none: that probe fails). At each, `--flip N`
     at 144: the first displayed frame that differs from the unflipped run comes no later at 144
     than with the option off.
-- **E5**: every corpus run with `widescreen=16:9` and with `widescreen=16:9,widescreen_gameplay=1`.
+- **E5**: every corpus run with `widescreen=16:9` and with `widescreen=16:9-gameplay`.
   Each ends normally with `terrain_errors`, `sprites_lost` and `hud_misplaced` 0, and
   `terrain_checks` > 0 when it has gameplay frames. Every reported screen is in
   `widescreen_screens.toml` with the same mode and a reason. Presentation only (R8): with

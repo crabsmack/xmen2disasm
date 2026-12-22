@@ -30,7 +30,7 @@ kickoff measurements in docs/phases/P7-kickoff.md). **Phase 6 (2026-10-22):** th
 are built (`--options`, `xmen2.ini`, F9/F10), E4's probes by `--flip-scan`; E1-E5 pass and the user
 gave E6's `enhancements-verified` line 2026-10-22. R8 (2026-10-22): `widescreen=16:9` is
 presentation only by default (a render camera; the game's state checked equal to 4:3 with
-`--game-rows`), `widescreen_gameplay=1` is R6's mode; E2/E5 measure both. **Phase 7 at 6/7 (2026-10-25, XMen2Recomp a75623b):**
+`--game-rows`), `widescreen=16:9-gameplay` is R6's mode; E2/E5 measure both. **Phase 7 at 6/7 (2026-10-25, XMen2Recomp a75623b):**
 savestates, rollback netplay (LAN, hub, ICE), four players and the second sound machine are built;
 R12 (2026-10-23): online, the presentation-only 16:9 view is each seat's own (the digest leaves the
 picture's state out). M4 passes 46/46 since R11 was built (2026-10-25); M6 waits on the playtest
@@ -195,6 +195,11 @@ The user's rules for every project's long suites, applied here:
   and Store installs, Defender scans, shadow copies, driver installs). A miss while other work used
   at least an eighth of the CPUs, or with servicing beside it, is NOT COUNTED: neither a pass nor a
   fail (phase.py exits 3 when nothing else fails), never a clean pass in the ledger; rerun alone.
+- **Timing on demand** (2026-12-22). `uv run tools/phase.py timing` (~4 min, alone on the machine under the
+  quiet lease) is the strict render p99 and late-frame check, and keeps this machine's baseline; E4 is a
+  smoke against it and says "timing due" when a pacing file changed since. Run it then, and before a release.
+- **Measured capacity** (2026-12-22). `JOBS` and each job's memory come from the game repo's
+  `tools/capacity.py` (`uv run tools/capacity.py measure` there, once per machine); `PHASE_JOBS` overrides.
 - **Background priority** (2026-12-21). `tools/build.py`'s import lowers every tool that imports it
   (and phase.py, cc.py, decomp.py, the emu scripts directly) to CPU below normal, I/O and memory
   low, inherited by everything they start (`tools/priority.py`; `uv run tools/priority.py` checks

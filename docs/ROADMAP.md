@@ -145,3 +145,7 @@ phase doc with the date.
 - 2026-10-23 (user): phase 7 R12, the presentation-only 16:9 view is each seat's own online (F10
   works); with the host's `widescreen_gameplay=1` it stays sealed. The canonical digest's
   definition leaves the picture's state out; M3 adds a sealed-gameplay session and an F10 session.
+- 2026-12-22 (user): R8's second mode is `widescreen=16:9-gameplay`, no longer an option of its own; the
+  strict timings moved out of the gate to `phase.py timing` (E4 keeps a smoke against its baseline); how
+  many jobs run comes from the machine's measured throughput and footprints (the game repo's
+  tools/capacity.py).
