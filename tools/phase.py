@@ -1102,7 +1102,7 @@ def file_sha(p: Path) -> str | None:
 
 def runner_exe(name: str) -> Path:
     """A runner of the game repo's build tree ($XMEN2_BUILD, as its tools/common.py)."""
-    b = Path(os.environ.get("XMEN2_BUILD") or recomp_root() / "build")
+    b = recomp_root() / (os.environ.get("XMEN2_BUILD") or "build")
     return b / "Release" / f"{name}.exe" if sys.platform == "win32" else b / name
 
 
@@ -1110,7 +1110,7 @@ def register_runners() -> dict[str, str]:
     """After a good `xmen2check.py build`: each runner keyed by its build's inputs (tools/build_ids.py),
     so the same sources built in another clone or directory reuse every cached result."""
     import build_ids
-    b = Path(os.environ.get("XMEN2_BUILD") or recomp_root() / "build")
+    b = recomp_root() / (os.environ.get("XMEN2_BUILD") or "build")
     exes = sorted((b / "Release").glob("*.exe")) if sys.platform == "win32" else \
         [p for p in b.glob("XMen2*") if p.is_file() and os.access(p, os.X_OK)]
     return build_ids.register(recomp_root(), b, exes)
