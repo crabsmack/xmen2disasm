@@ -47,6 +47,12 @@ gains `--game-rows` and the `bars_unneeded` counter.
   smoke: under three times that baseline (never over 6.9 ms; 6.9 ms where nothing was measured), and it
   names a pacing file changed since the baseline.
 
+**Changed 2026-12-24 (user, in the session: "go apply the useful learnings and improvements ...
+including the aspect ratios"): other shapes than 16:9.** `widescreen` also takes `16:10`, `19.5:9`
+and `20:9` (any shape between 16:10 and 20:9), each with `-gameplay`, and `auto` is the display's own
+shape in that range. R5-R8 hold for each. E5 is measured at 16:9 as before; the other shapes are
+measured by the game repo's `tools/ws_warp.py --all --game-state` (its NOTES "Other shapes").
+
 **Changed 2026-10-30 (user, in the session: "do add that check"): E4's even frames.** A player
 reported stutter at `high_fps=120`. The frames in between were an absolute 120 Hz clock's ticks
 with each whole frame on top: 180 a second, bunched where the clock ran near a whole frame, which
