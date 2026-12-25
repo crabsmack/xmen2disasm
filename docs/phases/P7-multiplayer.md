@@ -305,6 +305,10 @@ the session seed is 1):
   - `scenario-options-menu` under `bad` with the host's `widescreen=16:9` and seat 1 pressing F10
     before tick 600 (`netplay --seat-f10 1:600`, R12);
   - `scenario-options-menu` under `mid` with seat 1 on Linux.
+  - added 2026-12-25 (a regression check of a fixed desync; the bounds are as they were): the first 620 frames
+    of `scene1.input` under `clean` with the host slowed to 6-7 ticks a second from tick 280 (`--slow 0:140@280`),
+    which must have waited for a refused correction at least once; and its control, the same with seat 1's wait
+    off (`--seat-env 1:XMEN2_RB_RETRY_HOLD=0`), which must end in different digests. Neither counts for late frames.
 
   Each against the offline `trace --session 1 --digest` of the same input and the host's options.
   Every seat exits 0 and its `digest.csv` equals the offline one at every sync point; the host's

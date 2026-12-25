@@ -2062,6 +2062,11 @@ M3_SEALED = "full_rate_2p=1,widescreen=16:9,lives=inf"   # the host's game optio
 M3_SEAT_OWN = "high_fps=144,widescreen=0"                 # seat 1's own command line
 M3_SEALED_GP = M3_SEALED.replace("16:9", P6_WS_GAMEPLAY)  # R12: with it the host's 16:9 view is sealed too
 M3_F10 = "1:600"                                          # R12: seat 1 presses F10 (its own view, from the next screen)
+# a host at 6-7 ticks a second from tick 280: it has no pads of its own as far as the guest's correction reaches and
+# refuses it, so the guest must wait for them. With the wait off (the control) the correction is lost and the games
+# part (2026-12-25: at tick 300, the first press after it)
+M3_SLOW = ("scene1.input", ("--scene", "1"), 620, ("--slow", "0:140@280"))
+M3_SLOW_OFF = ("--seat-env", "1:XMEN2_RB_RETRY_HOLD=0")
 M3_LATE = 0.01            # late frames under `mid`, of a seat's frames
 # M5's sessions run the game options a played game has by default (approved by the user 2026-12-21):
 # full_rate_2p is `auto`, on in every played game and off headless, so a session with no options
@@ -2119,6 +2124,23 @@ def pads_kept(inp: Path, keep: int, out: Path) -> Path:
         if parts and parts[0].upper() == "PADS":
             parts = parts[:1] + [p if i < keep else "0" for i, p in enumerate(parts[1:])]
             line = " ".join(parts)
+        lines.append(line)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return out
+
+
+def input_cut(inp: Path, frames: int, out: Path) -> Path:
+    """The input's first `frames` frames (its WAITs' sum cut there)."""
+    lines, left = [], frames
+    for line in inp.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if parts and parts[0].upper() == "WAIT":
+            n = min(left, int(parts[1], 0))
+            if n <= 0:
+                break
+            left -= n
+            line = f"WAIT {n}"
         lines.append(line)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -2396,20 +2418,35 @@ def phase7(crit, fresh: bool) -> None:
                       {"host_opts": M3_SEALED_GP, "extra": ("--seat-options", f"1:{M3_SEAT_OWN}")}))
         plan3.append(("om-f10", ("om-f10", 2, om_in, "bad"),
                       {"host_opts": "widescreen=16:9", "extra": ("--seat-f10", M3_F10)}))
+        slow_in, slow_scene, slow_frames, slow = M3_SLOW
+        if (mp_dir / slow_in).is_file():
+            f = input_cut(mp_dir / slow_in, slow_frames, tr.out_dir / f"{Path(slow_in).stem}-cut{slow_frames}.input")
+            plan3.append(("slow-host", ("slow-host", 2, f, "clean"), {"scene": slow_scene, "extra": slow}))
+            plan3.append(("slow-host-control", ("slow-host-control", 2, f, "clean"),
+                          {"scene": slow_scene, "extra": (*slow, *M3_SLOW_OFF)}))
         plan3.append(("om-linux", ("om-linux", 2, om_in, "mid"), {"extra": ("--linux-seats", "1"), "cache": False}))
         import load
         import servicing
         # late frames are a timing: measured with the load (a slot per seat) and Windows' servicing
         with load.Meter() as m3_meter, servicing.Window() as m3_window:
             out3 = run_plan(plan3)
+        slow_ctl = dict(out3).get("slow-host-control")
+        out3 = [(n, r) for n, r in out3 if n != "slow-host-control"]
         bad3, good3 = sessions_result(out3)
-        notes3 = [f"{good3}/{len(plan3)} sessions with 0 desyncs and the offline rows"]
+        notes3 = [f"{good3}/{len(out3)} sessions with 0 desyncs and the offline rows"]
+        slow_bad = None
+        if slow_ctl is not None:
+            if "desync at" not in slow_ctl.get("err", ""):
+                slow_bad = f"the slow host's control was not caught ({slow_ctl.get('err') or 'its seats are equal'})"
+            elif not any(s.get("holds") for s in dict(out3)["slow-host"].get("seats", [])):
+                slow_bad = "slow-host: no correction was refused and waited for, so it proves nothing"
+            notes3.append(slow_bad or "the slow host's control caught")
         if missing3:
             notes3.append(f"stage inputs missing: {', '.join(missing3[:4])}")
         # every session but om-clean has latency; every one but om-clean, om-bad and om-f10 is under `mid`
         rolled = sum(s.get("rollbacks") or 0 for n, r in out3 if "seats" in r and n != "om-clean" for s in r["seats"])
         late = [f"{n} seat {s.get('seat')}: {s.get('late_frames')}/{s.get('frames')}"
-                for n, r in out3 if "seats" in r and n not in ("om-clean", "om-bad", "om-f10") for s in r["seats"]
+                for n, r in out3 if "seats" in r and n not in ("om-clean", "om-bad", "om-f10", "slow-host") for s in r["seats"]
                 if not s.get("frames") or (s.get("late_frames") or 0) > M3_LATE * s["frames"]]
         seal_bad = []
         # R10, R12: the host's game options on every seat; high_fps each seat's own, and the 16:9 view
@@ -2444,7 +2481,7 @@ def phase7(crit, fresh: bool) -> None:
             notes3.append(f"options not sealed: {', '.join(seal_bad[:3])}")
         if bad3:
             notes3.append(f"first: {bad3[0]}")
-        put("M3", not bad3 and not missing3 and rolled > 0 and (not late or bool(late_loaded)) and not seal_bad,
+        put("M3", not bad3 and not missing3 and not slow_bad and rolled > 0 and (not late or bool(late_loaded)) and not seal_bad,
             "; ".join(notes3))
 
     # M4: four players on one machine
