@@ -137,6 +137,21 @@ def timing_beside(meter: dict, window) -> tuple[str, str]:
     return ("servicing", servicing.note(ev)) if ev else ("", "")
 
 
+def longest_hold(results: list[tuple[str, dict]]) -> str:
+    """The longest wait after a correction in a plan's sessions: until the other seats' inputs lead by enough again
+    a seat predicts nothing (`xmen2check.py netplay` reports each seat's `cushion`). Reported, not judged: a
+    seat can hold for seconds at full speed (2026-12-25: 5,984 ms at 59 ticks a second or more, 2 late frames of
+    4,436), so a long one says where to look, not that the game ran slow."""
+    held = [(s["cushion"].get("max_ms") or 0, s["cushion"].get("over") or 0, f"{n} seat {s.get('seat')}")
+            for n, r in results for s in r.get("seats") or [] if s.get("cushion")]
+    if not held:
+        return "waits after corrections not reported"
+    ms, _over, who = max(held)
+    over = sum(o for _ms, o, _who in held)
+    return (f"longest wait after a correction {ms} ms" + (f" ({who})" if ms else "")
+            + (f", {over} over 3 s" if over else ""))
+
+
 def runs_dir() -> Path:
     here = ROOT / "emu" / "runs"
     return here if (here / "tas" / "frames.csv").exists() else main_checkout() / "emu" / "runs"
@@ -2469,6 +2484,7 @@ def phase7(crit, fresh: bool) -> None:
                 ws = ws_own[1 if seat == 1 else 0]
                 if str(eff.get("widescreen")) != ws:
                     seal_bad.append(f"{name} seat {seat} widescreen={eff.get('widescreen')} (want {ws})")
+        notes3.append(longest_hold(out3))
         notes3.append(f"rollbacks under latency {rolled}" + (f"; late frames over {M3_LATE:.0%}: {late[0]}" if late else ""))
         # the user (2026-12-01): late frames measured while other work used the machine are reported,
         # not failed (v1.4.0's M3: 51/3,559 late under another project's load, <= 11 alone); so are
@@ -2624,7 +2640,7 @@ def phase7(crit, fresh: bool) -> None:
     out5 = run_plan(plan5)
     bad5, good5 = sessions_result(out5)
     put("M5", not bad5 and not missing5 and bool(plan5),
-        f"{good5}/{len(plan5)} sessions with 0 desyncs and the offline rows"
+        f"{good5}/{len(plan5)} sessions with 0 desyncs and the offline rows; {longest_hold(out5)}"
         + (f"; missing: {', '.join(missing5[:4])}" if missing5 else "") + (f"; first: {bad5[0]}" if bad5 else ""))
 
     # M1: phase 6's measurement (it runs phase 5's, which builds the packages M6 reads)
