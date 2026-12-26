@@ -139,9 +139,7 @@ def timing_beside(meter: dict, window) -> tuple[str, str]:
 
 def longest_hold(results: list[tuple[str, dict]]) -> str:
     """The longest wait after a correction in a plan's sessions: until the other seats' inputs lead by enough again
-    a seat predicts nothing (`xmen2check.py netplay` reports each seat's `cushion`). Reported, not judged: a
-    seat can hold for seconds at full speed (2026-12-25: 5,984 ms at 59 ticks a second or more, 2 late frames of
-    4,436), so a long one says where to look, not that the game ran slow."""
+    a seat predicts nothing (`xmen2check.py netplay` reports each seat's `cushion`; held_over judges them)."""
     held = [(s["cushion"].get("max_ms") or 0, s["cushion"].get("over") or 0, f"{n} seat {s.get('seat')}")
             for n, r in results for s in r.get("seats") or [] if s.get("cushion")]
     if not held:
@@ -150,6 +148,29 @@ def longest_hold(results: list[tuple[str, dict]]) -> str:
     over = sum(o for _ms, o, _who in held)
     return (f"longest wait after a correction {ms} ms" + (f" ({who})" if ms else "")
             + (f", {over} over 3 s" if over else ""))
+
+
+def held_over(seats: list[dict]) -> tuple[str, bool]:
+    """A session's waits after corrections over the runner report's bound (xmen2check.py CUSHION_HOLD_MAX_MS):
+    ("seat 2 waited 5984 ms ...", whether every seat had one), ("", False) with none. One seat's own is the
+    session's failure; one every seat had may be the machine's, so other work's load excuses only that."""
+    over = [s for s in seats if (s.get("cushion") or {}).get("over")]
+    if not over:
+        return "", False
+    return (", ".join(f"seat {s.get('seat')} waited {s['cushion'].get('max_ms')} ms" for s in over)
+            + " after a correction (at most 3 s)", len(over) == len(seats))
+
+
+def shared_holds(results: list[tuple[str, dict]], meter: dict) -> tuple[bool, str]:
+    """The waits over the bound that every seat of a session shared -> (fails, a note or ''): under other work's
+    load they are reported as not counted."""
+    held = [f"{n}: {r['held']}" for n, r in results if r.get("held")]
+    if not held:
+        return False, ""
+    import load
+    loaded = bool(load.under_load({"load": meter}))
+    text = f"every seat waited, {held[0]}"
+    return (False, uncounted(text + load.note({"load": meter}))) if loaded else (True, text)
 
 
 def runs_dir() -> Path:
@@ -2367,7 +2388,7 @@ def phase7(crit, fresh: bool) -> None:
             nested = getattr(_IN_JOB, "on", False) or getattr(_IN_JOB, "urgent", False)
             with (contextlib.nullcontext() if nested else slots.slot(n=seats, gb=job_gb("netplay"), log=lambda m: print(m, flush=True))):
                 data, err = contract(*args, timeout=3600)
-            if data is not None and rev:
+            if data is not None and rev and not held_over(data.get("seats") or [])[0]:   # a wait over is measured again
                 with tr.lock:
                     tr.cache["|".join(args)] = {"data": data, "rev": rev}
                     tr.save()
@@ -2387,7 +2408,10 @@ def phase7(crit, fresh: bool) -> None:
         d = same_sync(Path(off["csv"]), Path(host.get("sync_csv") or ""), COMPARED)
         if d:
             return {"err": f"host rows: {d}"}
-        return {"seats": st, "data": data}
+        held, shared = held_over(st)   # last: a desync is the bigger news
+        if held and not shared:
+            return {"err": held, "seats": st}
+        return {"seats": st, "data": data, "held": held}
 
     def run_plan(plan: list[tuple[str, tuple, dict]]) -> list[tuple[str, dict]]:
         """The sessions of a plan in parallel (by index: pmap's items must be hashable), after all of
@@ -2485,6 +2509,9 @@ def phase7(crit, fresh: bool) -> None:
                 if str(eff.get("widescreen")) != ws:
                     seal_bad.append(f"{name} seat {seat} widescreen={eff.get('widescreen')} (want {ws})")
         notes3.append(longest_hold(out3))
+        held3, held_note = shared_holds(out3, m3_meter.result)
+        if held_note:
+            notes3.append(held_note)
         notes3.append(f"rollbacks under latency {rolled}" + (f"; late frames over {M3_LATE:.0%}: {late[0]}" if late else ""))
         # the user (2026-12-01): late frames measured while other work used the machine are reported,
         # not failed (v1.4.0's M3: 51/3,559 late under another project's load, <= 11 alone); so are
@@ -2497,7 +2524,7 @@ def phase7(crit, fresh: bool) -> None:
             notes3.append(f"options not sealed: {', '.join(seal_bad[:3])}")
         if bad3:
             notes3.append(f"first: {bad3[0]}")
-        put("M3", not bad3 and not missing3 and not slow_bad and rolled > 0 and (not late or bool(late_loaded)) and not seal_bad,
+        put("M3", not bad3 and not held3 and not missing3 and not slow_bad and rolled > 0 and (not late or bool(late_loaded)) and not seal_bad,
             "; ".join(notes3))
 
     # M4: four players on one machine
@@ -2637,10 +2664,14 @@ def phase7(crit, fresh: bool) -> None:
         plan5.append(("ice-om", ("ice-om", 2, om_in, "clean"), {"host_opts": M5_PLAYED, "transport": "ice"}))
     else:
         missing5.append(f"{TWO_PLAYER_RUN} input")
-    out5 = run_plan(plan5)
+    import load
+    with load.Meter() as m5_meter:
+        out5 = run_plan(plan5)
     bad5, good5 = sessions_result(out5)
-    put("M5", not bad5 and not missing5 and bool(plan5),
+    held5, held_note5 = shared_holds(out5, m5_meter.result)
+    put("M5", not bad5 and not held5 and not missing5 and bool(plan5),
         f"{good5}/{len(plan5)} sessions with 0 desyncs and the offline rows; {longest_hold(out5)}"
+        + (f"; {held_note5}" if held_note5 else "")
         + (f"; missing: {', '.join(missing5[:4])}" if missing5 else "") + (f"; first: {bad5[0]}" if bad5 else ""))
 
     # M1: phase 6's measurement (it runs phase 5's, which builds the packages M6 reads)
