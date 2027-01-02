@@ -25,7 +25,8 @@ for the first YIELD_S of that wait. An auto job never starts while the user is b
 A build takes no slot, so it asks here instead: `with hold("build"):` or `room.py run --kind build -- ninja`. It lasts
 minutes, not hours, so while someone is at the machine it keeps the small job's reserve whatever its size (not beside a
 game), and its processes' peak is measured, so the next one asks for what it takes. It grows slowly: until it ends, what
-it asked for and hasn't taken yet stays held back from others. Measured 2026-12-22, in commit: a full build of a 420-file
+it asked for and hasn't taken yet stays held back from others, unless its process has run nothing for UNUSED_S (it waits
+for a second hold of its own, or for a slot: then it starves itself and everybody else). Measured 2026-12-22, in commit: a full build of a 420-file
 C/C++ port 2.0 GB; 668 files of a game's own compiler 0.4; two games' generated C with MSVC 7.6 and 7.8. So a build
 nobody has measured asks for 8: with a 2.5 GB guess, free commit fell to 0.4 GB that night.
 may_start(gb) answers without waiting or reserving anything (a scheduler's question; `room.py may-start`, exit 0 or 1).
@@ -77,6 +78,7 @@ MARGIN, PAD_GB, KEEP_RUNS, KEEP_DAYS = 1.25, 0.25, 20, 30
 AWAY_IDLE_S = 15 * 60
 PHONE_SILENT_S, PHONE_CACHE_S = 30 * 60, 300.0
 FOLLOW_S = 3.0
+UNUSED_S = 60.0              # a build's claim counts no more once its process has had no child this long
 SAMPLE_S, REVIEW_DAYS, IDLE_HOURS, IDLE_CPU = 60.0, 14, 4.0, 0.5
 GAME_COVERS_GPU, GAME_GPU, GAME_FRESH_S = 10.0, 25.0, 20.0
 _game_lock = threading.Lock()
@@ -494,6 +496,67 @@ def _live(prefix: str, max_age: float) -> list[dict]:
     return out
 
 
+def _parents() -> set[int] | None:
+    """The ids of all processes that have a child (a console's own host doesn't count); None where it can't be read."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", w.DWORD), ("threads", w.DWORD), ("parent", w.DWORD), ("pri", w.LONG),
+                    ("flags", w.DWORD), ("exe", w.WCHAR * 260)]
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateToolhelp32Snapshot.argtypes, k.CreateToolhelp32Snapshot.restype = [w.DWORD, w.DWORD], w.HANDLE
+        k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        h = k.CreateToolhelp32Snapshot(2, 0)
+        if h in (None, ctypes.c_void_p(-1).value):
+            return None
+        try:
+            e, out = Entry(), set()
+            e.size = ctypes.sizeof(Entry)
+            more = k.Process32FirstW(h, ctypes.byref(e))
+            while more:
+                if e.exe.lower() != "conhost.exe":
+                    out.add(e.parent)
+                more = k.Process32NextW(h, ctypes.byref(e))
+            return out or None
+        finally:
+            k.CloseHandle(h)
+    except (OSError, AttributeError):
+        return None
+
+
+def _in_use(claims: list[dict]) -> list[dict]:
+    """The claims without those of builds whose process has had no child for UNUSED_S: it isn't building. Who looks keeps
+    the time it was first seen so (idle-PID.json), and forgets it as soon as it runs something."""
+    def pid(c: dict) -> str:
+        return c["file"].split("-")[1]
+    builds = {pid(c) for c in claims if c.get("keep", CLAIM_S) >= BUILD_CLAIM_S}
+    having = _parents() if builds else None
+    if having is None:
+        return claims
+    unused, now = set(), time.time()
+    for b in builds:
+        p = room_dir() / f"idle-{b}.json"
+        e = _read(p)
+        try:
+            if not b.isdigit() or int(b) in having:
+                p.unlink(missing_ok=True)
+            elif not isinstance(e, dict) or now - e.get("seen", 0) > UNUSED_S:    # nobody looked for a while: from now
+                p.write_text(json.dumps({"since": now, "seen": now}), encoding="utf-8")
+            else:
+                p.write_text(json.dumps({"since": e["since"], "seen": now}), encoding="utf-8")
+                if now - e["since"] >= UNUSED_S:
+                    unused.add(b)
+        except (OSError, KeyError):
+            pass
+    return [c for c in claims if not (pid(c) in unused and c.get("keep", CLAIM_S) >= BUILD_CLAIM_S)]
+
+
 def _mtime(p: Path) -> float:
     try:
         return p.stat().st_mtime
@@ -605,8 +668,12 @@ def _judge(st: str, cls: str, ram: float, commit: float, others: int, cpu: float
     if cls == "auto" and st == "busy":
         return False, "the user is busy (a game): nothing starts by itself"
     claims = [c for c in _live("claim", BUILD_CLAIM_S) if time.time() - c.get("t", 0) < c.get("keep", CLAIM_S)]
-    held = (sum(c.get("ram", 0) for c in claims), sum(c.get("commit", 0) for c in claims))
-    ok, why = rule(st, ram, commit, memory(), max(others, len(claims)), cpu, waited, held, brief)
+    for some in (lambda: claims, lambda: _in_use(claims)):      # the second look only when the first says no
+        mine = some()
+        held = (sum(c.get("ram", 0) for c in mine), sum(c.get("commit", 0) for c in mine))
+        ok, why = rule(st, ram, commit, memory(), max(others, len(claims)), cpu, waited, held, brief)
+        if ok:
+            break
     if ok:
         first = [w for w in _live("wait", WAITER_FRESH_S) if w.get("id") != me
                  and CLASSES.get(w.get("cls"), 1) < CLASSES[cls] and time.time() - w.get("since", 0) < YIELD_S]
